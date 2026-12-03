@@ -115,7 +115,7 @@ The exam can't start if the number is bigger than the bank. The number is locked
 - [ ] All of the day's exams have their questions and the correct student lists ticked.
 - [ ] The Wi-Fi in the hall works and reaches the site from a phone.
 - [ ] Monitor(s) outside: open `/board` in a browser, register "Screen A", press **fullscreen**.
-- [ ] Admin → Scoreboard: a new screen is on **Automatic** (every started exam that is switched on and has “Show” ticked). Or pick a layout and tick exams, or "Blank – Results coming soon".
+- [ ] Admin → Scoreboard: a new screen is on **Automatic**: every exam with “Show” ticked that is in progress, or finished with results (still switched on, or ended in the last 12 hours). Or pick a layout and tick exams, or "Blank – Results coming soon".
 
 **Before students arrive**
 - [ ] Admin → Exams: switch **on** only today's exams. Check PINs (regenerate if a PIN leaked).

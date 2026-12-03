@@ -110,13 +110,19 @@ export function perStudent(e: Pick<ExamRow, "question_count">, bankSize: number)
 const OPTION_REFERENCE = [
   /(كل|جميع)\s*(ما|م)\s*(ذكر|سبق|تقدم)/,
   /(كلاهما|كلتاهما|لا\s*شيء\s*مما|ليس\s*مما|لا\s*شي\s*مما|ما\s*سبق)/,
+  /(كل|جميع)\s*(ال)?(اجابات|إجابات|خيارات|بدائل|عبارات)/,
+  /(الاجابات|الإجابات|الخيارات|العبارات)\s*(السابقة|أعلاه|اعلاه)/,
   /(^|[^\d٠-٩])[1-9١-٩]\s*(و|،|,|&|-|and)\s*[1-9١-٩]($|[^\d٠-٩])/i,
   /(^|\s)[أابجد]\s*و\s*[أابجد](\s|$|[.،])/,
   /\b(all|none|both)\s+(of\s+)?(the\s+)?(above|these|answers)\b/i,
   /^\s*both\b|\b[a-d]\s*(and|&)\s*[a-d]\b/i,
 ];
 export function keepOptionOrder(options: string[]): boolean {
-  return options.some((o) => OPTION_REFERENCE.some((re) => re.test(o)));
+  // Ignore Arabic diacritics and tatweel so "ذُكر" matches "ذكر".
+  return options.some((o) => {
+    const t = o.replace(/[\u064B-\u0652\u0670\u0640]/g, "");
+    return OPTION_REFERENCE.some((re) => re.test(t));
+  });
 }
 
 /** Submit (grade + close) an attempt. Idempotent: does nothing if already submitted. */

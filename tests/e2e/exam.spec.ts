@@ -529,8 +529,12 @@ test("a new scoreboard screen is automatic: it shows started exams without any s
   await card.locator("[data-save]").click();
   await expect(ap.locator(".toast")).toContainText("Tick at least one exam");
 
-  // Switching the exam off for students removes it from the automatic screen.
+  // Switching the exam off after it ends keeps its results on the automatic screen…
   await admin.request.put(`/api/admin/exams/${ex.id}`, { data: { enabled: false } });
+  await board.waitForTimeout(4000);
+  await expect(board.locator(".col", { hasText: "Auto Board Exam" })).toBeVisible();
+  // …while unticking "Show" removes it.
+  await admin.request.put(`/api/admin/exams/${ex.id}`, { data: { boardVisible: false } });
   await expect(board.locator(".col", { hasText: "Auto Board Exam" })).toHaveCount(0, { timeout: 10_000 });
 });
 

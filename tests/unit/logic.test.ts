@@ -73,7 +73,7 @@ describe("question validation", () => {
 
 describe("keepOptionOrder", () => {
   it("keeps options that refer to other options", () => {
-    for (const o of ["كل ما ذكر صحيح.", "جميع ما ذكر صحيح.", "كل ما ذكر غير صحيح", "1 و 2 صحيحتان", "1 و 2 خاطئتان", "أ و ب", "لا شيء مما سبق", "All of the above", "none of the above", "Both"])
+    for (const o of ["كل ما ذكر صحيح.", "جميع ما ذكر صحيح.", "كل ما ذكر غير صحيح", "1 و 2 صحيحتان", "1 و 2 خاطئتان", "أ و ب", "لا شيء مما سبق", "كل ما ذُكر صحيح", "جميع الإجابات صحيحة", "كل الخيارات السابقة", "All of the above", "none of the above", "Both"])
       expect(keepOptionOrder(["x", "y", o]), o).toBe(true);
   });
   it("shuffles ordinary options", () => {

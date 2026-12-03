@@ -495,8 +495,10 @@
     };
     let body = rows.slice(1);
     if (col.q < 0) {
-      // no header row: assume template column order
-      col = { q: 0, type: 1, opts: [2, 3, 4, 5, 6, 7], correct: 8 };
+      // No header row. Current template: question, type, Answer, M1…M6.
+      // Older template: question, type, option_a…option_f, correct.
+      const answerFirst = rows.some((r) => /^(m[1-6]|true|false|صح|خطأ|خطا)$/i.test((r[2] || "").trim()));
+      col = answerFirst ? { q: 0, type: 1, opts: [3, 4, 5, 6, 7, 8], correct: 2 } : { q: 0, type: 1, opts: [2, 3, 4, 5, 6, 7], correct: 8 };
       body = rows;
     }
     const out = [];
@@ -508,16 +510,16 @@
       const cells = col.opts.map((c) => (c >= 0 ? r[c] || "" : ""));
       while (cells.length && !cells[cells.length - 1]) cells.pop();
       const opts = cells;
-      let type = ["tf", "truefalse", "boolean", "صحخطأ", "صحأوخطأ", "صحيحخطأ", "صوابخطأ"].includes(rawType) ? "tf"
+      let type = ["tf", "t", "truefalse", "boolean", "صحخطأ", "صحأوخطأ", "صحيحخطأ", "صوابخطأ"].includes(rawType) ? "tf"
         : ["mcq", "m", "mc", "multiplechoice", "multiple", "choice", "اختيارمتعدد", "اختيارمنمتعدد", "اختيار"].includes(rawType) ? "mcq"
         : !rawType ? (opts.length ? "mcq" : "tf") : null;
-      if (!type) throw new Error(`Row ${line}: unknown type “${r[col.type]}” (use mcq or tf)`);
+      if (!type) throw new Error(`Row ${line}: unknown type “${r[col.type]}” (use M or T/F)`);
       const c = (r[col.correct] || "").trim();
       const cn = norm(c);
       let correct;
       if (type === "tf") {
-        if (["true", "t", "a", "1", "yes", "صح", "صحيح", "صواب", "نعم", "أ", "ا"].includes(cn)) correct = 0;
-        else if (["false", "f", "b", "2", "0", "no", "خطأ", "خطا", "غلط", "لا", "ب"].includes(cn)) correct = 1;
+        if (["true", "t", "a", "1", "m1", "yes", "صح", "صحيح", "صواب", "نعم", "أ", "ا"].includes(cn)) correct = 0;
+        else if (["false", "f", "b", "2", "m2", "0", "no", "خطأ", "خطا", "غلط", "لا", "ب"].includes(cn)) correct = 1;
         else throw new Error(`Row ${line}: correct answer for true/false must be true or false`);
         out.push({ type, text, options: ["True", "False"], correct });
         return;
@@ -761,7 +763,7 @@
   // ---------- scoreboard screens ----------
   async function screens() {
     $view.innerHTML = `<div class="page-head"><h1>Scoreboard</h1><span class="spacer"></span><a class="btn" href="/board" target="_blank" rel="noopener">Open /board ↗</a></div>
-      <p class="muted">Open <b>/board</b> on each monitor and give it a name (e.g. “Screen A”). It then appears here, and changes reach the screen within a few seconds. A new screen starts on <b>Automatic</b>: it shows every exam that has started, is switched on for students and has “Show” ticked below.</p>
+      <p class="muted">Open <b>/board</b> on each monitor and give it a name (e.g. “Screen A”). It then appears here, and changes reach the screen within a few seconds. A new screen starts on <b>Automatic</b>: it shows every exam with “Show” ticked below that is in progress, or has finished with results (until it is switched off and 12 hours have passed).</p>
       <div class="grid2"><div class="stack" id="scr"><div class="empty">Loading…</div></div>
         <section class="card"><h2>Exams on the scoreboard</h2><p class="muted small">Show/hide switch and name style per exam.</p><div id="ex"></div></section></div>`;
     const [{ screens }, { exams }] = await Promise.all([call("GET", "/api/admin/screens"), call("GET", "/api/admin/exams")]);

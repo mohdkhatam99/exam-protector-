@@ -15,6 +15,8 @@ function display(mode: string, name: string, code: string | null): string {
   return name;
 }
 
+const AUTO_KEEP_MS = 12 * 60 * 60 * 1000; // automatic screens keep finished exams for 12 hours
+
 // GET /api/board/feed?screen=Screen%20A
 async function feed(env: Env, url: URL) {
   const name = url.searchParams.get("screen") || "";
@@ -27,11 +29,15 @@ async function feed(env: Env, url: URL) {
   let ids: number[] = JSON.parse(screen.exam_ids);
   let mode: string = screen.mode;
   if (mode === "auto") {
-    // Every exam that has started, is switched on for students and is shown on the scoreboard.
+    // Exams shown on the scoreboard that are in progress, plus finished ones with results that are
+    // still switched on or ended in the last 12 hours (switching an exam off after it ends keeps
+    // its results on screen for the day; a reopened exam keeps showing its marks).
     const { results } = await env.DB.prepare(
-      `SELECT id FROM exams WHERE enabled = 1 AND board_visible = 1 AND state IN ('running','paused','ended')
-       ORDER BY started_at DESC, id DESC LIMIT 12`
-    ).all<{ id: number }>();
+      `SELECT id FROM exams e WHERE board_visible = 1 AND (
+         state IN ('running','paused')
+         OR ((enabled = 1 OR ended_at > ?) AND EXISTS (SELECT 1 FROM attempts a WHERE a.exam_id = e.id AND a.status = 'submitted'))
+       ) ORDER BY started_at DESC, id DESC LIMIT 12`
+    ).bind(now - AUTO_KEEP_MS).all<{ id: number }>();
     ids = results.map((r) => r.id);
     mode = ids.length > 4 ? "rotate" : "split";
   }
