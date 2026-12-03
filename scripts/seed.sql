@@ -29,9 +29,10 @@ INSERT INTO list_students (list_id, name, student_code, position) VALUES
   (9002, 'Hana Khalil',    '2024009', 3),
   (9002, 'أحمد عبد الله',  '2024010', 4);
 
-INSERT INTO exams (id, title, duration_min, pin, enabled, board_visible, board_name_mode, created_at) VALUES
-  (9001, 'Physics', 20, '111111', 1, 1, 'full',  1767225600000),
-  (9002, 'Math',    15, '222222', 1, 1, 'short', 1767225600001);
+-- Physics: bank of 8 questions, each student gets 5 at random. Math: everyone gets all 6.
+INSERT INTO exams (id, title, duration_min, pin, enabled, board_visible, board_name_mode, question_count, created_at) VALUES
+  (9001, 'Physics', 20, '111111', 1, 1, 'full',  5,    1767225600000),
+  (9002, 'Math',    15, '222222', 1, 1, 'short', NULL, 1767225600001);
 INSERT INTO exam_lists (exam_id, list_id) VALUES (9001, 9001), (9001, 9002), (9002, 9001), (9002, 9002);
 
 INSERT INTO questions (exam_id, position, type, text, options, correct) VALUES

@@ -397,5 +397,62 @@ test("review fixes: Enter in list filter, stale picked name, same student in two
   const res = await admin.request.put(`/api/admin/exams/${ex2.id}`, { data: { listIds: [makeup] } });
   expect(res.status()).toBe(409);
   expect((await (await admin.request.get(`/api/admin/exams/${ex2.id}`)).json()).exam.listIds).toEqual([9001, makeup]);
-  for (const id of [ex.id, ex2.id]) await admin.request.put(`/api/admin/exams/${id}`, { data: { enabled: false } });
+  // clean up: free the names used here and hide the exams
+  for (const id of [ex.id, ex2.id]) {
+    await control(admin, id, "reset");
+    await admin.request.put(`/api/admin/exams/${id}`, { data: { enabled: false } });
+  }
+});
+
+test("question bank: each student gets their own random N questions, marked out of N", async ({ browser }) => {
+  const { ctx: admin } = await adminLogin(browser);
+  const bank = Array.from({ length: 10 }, (_, i) => ({
+    type: "mcq", text: `Bank question ${i + 1}: pick Correct`, options: ["Wrong 1", "Correct", "Wrong 2"], correct: 1,
+  }));
+  const ex = await createExam(admin, "Bank exam", { questions: bank });
+
+  // more than the bank → saving works, starting is refused
+  await admin.request.put(`/api/admin/exams/${ex.id}`, { data: { questionCount: 11 } });
+  const refused = await admin.request.post(`/api/admin/exams/${ex.id}/control`, { data: { action: "start" } });
+  expect(refused.status()).toBe(409);
+  expect((await refused.json()).error).toContain("only 10");
+
+  expect((await admin.request.put(`/api/admin/exams/${ex.id}`, { data: { questionCount: 3 } })).ok()).toBeTruthy();
+  const listed = (await (await admin.request.get("/api/admin/exams")).json()).exams.find((e: any) => e.id === ex.id);
+  expect([listed.perStudent, listed.bankSize]).toEqual([3, 10]);
+  await control(admin, ex.id, "start");
+
+  const names = ["Ali Hassan", "Sara Ahmed", "Omar Yousef"];
+  const sets: string[] = [];
+  for (const name of names) {
+    const st = await newStudent(browser);
+    await joinAs(st, "Bank exam", ex.pin, name);
+    await startAnswering(st);
+    await expect(st.locator(".qnum")).toContainText("of 3");
+    const q = await (await st.request.get("/api/student/questions")).json();
+    expect(q.questions).toHaveLength(3);
+    sets.push(q.questions.map((x: any) => x.id).sort().join(","));
+    if (name === "Ali Hassan") {
+      // answer all 3 correctly and submit → 3/3
+      for (let i = 0; i < 3; i++) {
+        await choose(st, "Correct");
+        await expect(st.locator("#save")).toHaveText(/saved/);
+        if (i < 2) await st.click("#next");
+      }
+      await st.click("#submit");
+      await expect(st.getByText("Your exam has been submitted ✅")).toBeVisible();
+    }
+  }
+  // three students all getting the identical 3-of-10 set by chance: ~1 in 14,400
+  expect(new Set(sets).size).toBeGreaterThan(1);
+
+  // count is locked once students joined
+  expect((await admin.request.put(`/api/admin/exams/${ex.id}`, { data: { questionCount: 5 } })).status()).toBe(409);
+
+  const r = await (await admin.request.get(`/api/admin/exams/${ex.id}/results`)).json();
+  const ali = r.rows.find((x: any) => x.name === "Ali Hassan");
+  expect([ali.score, ali.maxScore]).toEqual([3, 3]);
+  expect(ali.answers.filter((a: string) => a === "-")).toHaveLength(7); // 7 bank questions not given
+  expect(ali.answers.filter((a: string) => a === "B")).toHaveLength(3);
+  await control(admin, ex.id, "end");
 });

@@ -31,7 +31,7 @@ npm run dev                         # http://localhost:8787
 
 ### Demo data (`scripts/seed.sql`)
 - Two student lists: **Grade 10 - A** and **Grade 10 - B** (Latin and Arabic names)
-- **Physics**: PIN `111111`, 20 min, 8 questions, linked to both lists
+- **Physics**: PIN `111111`, 20 min, bank of 8 questions, **5 random per student**, linked to both lists
 - **Math**: PIN `222222`, 15 min, 6 questions, linked to both lists
 - Scoreboard screen **Screen A**, split view of both exams
 
@@ -91,6 +91,13 @@ Both `.csv` (UTF-8) and `.xlsx` are accepted. Templates can be downloaded from t
 - Arabic headers work too: `نص السؤال`, `النوع`, `الخيار أ`…, `الإجابة الصحيحة`.
 - Import can **replace** the current questions or **append** to them. Click **Save questions** afterwards.
 
+### Question bank (random questions per student)
+The questions you upload to an exam are its **question bank**. In the exam's **Settings**, set **Questions per student**:
+- Empty: every student gets all questions, in a shuffled order.
+- A number, e.g. 20 from a bank of 60: each student gets **their own random 20**, a different set per student, so neighbours rarely share questions. Marks are out of 20.
+
+The exam can't start if the number is bigger than the bank. The number is locked once students have joined, unless you reset the exam. In the Excel export, a question a student was not given shows as `-`; a question given but left unanswered is empty.
+
 ## 5. Typical setup: 6 grades × 3 exam days
 
 1. Upload one student list per group of each grade.
@@ -145,7 +152,7 @@ The Workers free plan allows 100,000 requests/day. A rough estimate is **student
 ## 8. Project layout
 
 ```
-migrations/          D1 schema (0001_init, 0002_exam_lists)
+migrations/          D1 schema (0001_init, 0002_exam_lists, 0003_question_count)
 scripts/seed.sql     demo data
 src/index.ts         router (static assets + /api/*)
 src/lib/             util (crypto, cookies, rate limit), exam (timer, grading, sweeping)
@@ -172,3 +179,4 @@ The end-to-end tests cover:
 - PIN rate limiting
 - Arabic CSV import of questions and student lists; the RTL exam screen
 - exams linked to some lists only
+- question bank: each student gets their own random N questions, marked out of N

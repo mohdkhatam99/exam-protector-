@@ -3,7 +3,7 @@ import {
   randomPin, clientIp, rateLimited, rateHit, str, int,
 } from "../lib/util";
 import {
-  ExamRow, getExam, sweepExam, baseRemaining, attemptRemaining, finalizeAttempt, logEvent, examListIds, IN_EXAM_LISTS,
+  ExamRow, getExam, sweepExam, baseRemaining, attemptRemaining, finalizeAttempt, logEvent, examListIds, IN_EXAM_LISTS, perStudent,
 } from "../lib/exam";
 
 const SESSION_COOKIE = "ep_admin";
@@ -84,6 +84,7 @@ async function mustExam(env: Env, id: number): Promise<ExamRow> {
 function examSummary(e: ExamRow) {
   return {
     id: e.id, title: e.title, durationMin: e.duration_min, pin: e.pin, enabled: !!e.enabled, state: e.state,
+    questionCount: e.question_count,
     boardVisible: !!e.board_visible, boardNameMode: e.board_name_mode,
     remainingMs: Math.max(0, baseRemaining(e)),
   };
@@ -140,7 +141,7 @@ async function listExams(env: Env) {
   ).all<ExamRow & { qcount: number; list_names: string | null; list_ids: string | null }>();
   return json({
     exams: results.map((e) => ({
-      ...examSummary(e), questionCount: e.qcount, listNames: e.list_names,
+      ...examSummary(e), bankSize: e.qcount, perStudent: perStudent(e, e.qcount), listNames: e.list_names,
       listIds: e.list_ids ? e.list_ids.split(",").map(Number) : [],
     })),
   });
@@ -182,13 +183,19 @@ async function updateExam(req: Request, env: Env, id: number) {
   const boardVisible = b.boardVisible !== undefined ? (b.boardVisible ? 1 : 0) : e.board_visible;
   const mode = b.boardNameMode !== undefined ? String(b.boardNameMode) : e.board_name_mode;
   if (!["full", "short", "id"].includes(mode)) throw new HttpError(400, "Bad name display mode");
+  let questionCount = e.question_count;
+  if (b.questionCount !== undefined) {
+    questionCount = b.questionCount === null || b.questionCount === "" || b.questionCount === 0 ? null : int(b.questionCount, 1, 500, "Questions per student");
+    if (questionCount !== e.question_count && (await hasAttempts(env, id)))
+      throw new HttpError(409, "Students already joined this exam. Reset the exam before changing how many questions each student gets.");
+  }
   const listIds = b.listIds !== undefined ? await parseListIds(env, b.listIds) : null;
   if (duration !== e.duration_min && e.state !== "idle")
     throw new HttpError(409, "Time limit can't change after the exam has started. Use “add extra time” per student instead.");
   const stmts = [
     env.DB.prepare(
-      "UPDATE exams SET title = ?, duration_min = ?, enabled = ?, board_visible = ?, board_name_mode = ? WHERE id = ?"
-    ).bind(title, duration, enabled, boardVisible, mode, id),
+      "UPDATE exams SET title = ?, duration_min = ?, enabled = ?, board_visible = ?, board_name_mode = ?, question_count = ? WHERE id = ?"
+    ).bind(title, duration, enabled, boardVisible, mode, questionCount, id),
   ];
   if (listIds) {
     const wanted = JSON.stringify(listIds);
@@ -274,6 +281,8 @@ async function control(req: Request, env: Env, id: number) {
 async function startExam(db: D1Database, e: ExamRow, now: number) {
   const q = await db.prepare("SELECT COUNT(*) AS n FROM questions WHERE exam_id = ?").bind(e.id).first<{ n: number }>();
   if (!q?.n) throw new HttpError(409, `“${e.title}” has no questions`);
+  if (e.question_count && e.question_count > q.n)
+    throw new HttpError(409, `“${e.title}” is set to ${e.question_count} questions per student but its bank has only ${q.n}`);
   if (!(await examListIds(db, e.id)).length) throw new HttpError(409, `“${e.title}” has no student list`);
   await db.prepare("UPDATE exams SET state = 'running', started_at = ?, paused_at = NULL, paused_total_ms = 0, enabled = 1 WHERE id = ? AND state = 'idle'")
     .bind(now, e.id).run();
@@ -388,7 +397,7 @@ async function monitor(env: Env, id: number, url: URL) {
   const { results: events } = since
     ? await env.DB.prepare("SELECT id, kind, level, message, created_at FROM events WHERE exam_id = ? AND id > ? ORDER BY id DESC LIMIT 200").bind(id, since).all()
     : await env.DB.prepare("SELECT id, kind, level, message, created_at FROM events WHERE exam_id = ? ORDER BY id DESC LIMIT 100").bind(id).all();
-  return json({ exam: examSummary(e), counts: await examCounts(env, e), questionCount: qcount, students, events, now });
+  return json({ exam: examSummary(e), counts: await examCounts(env, e), questionCount: perStudent(e, qcount), students, events, now });
 }
 
 async function attemptAction(req: Request, env: Env, attemptId: number, action: string) {
@@ -438,7 +447,7 @@ async function results(env: Env, id: number) {
     .bind(id).all<any>();
   const { results: rows } = await env.DB.prepare(
     `SELECT s.name, s.student_code AS code, l.name AS grp, a.id AS aid, a.status, a.score, a.max_score, a.violations,
-            a.joined_at, a.submitted_at, a.submit_reason, a.extra_ms
+            a.joined_at, a.submitted_at, a.submit_reason, a.extra_ms, a.q_order
      FROM list_students s JOIN student_lists l ON l.id = s.list_id
      LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
      WHERE ${IN_EXAM_LISTS} ORDER BY l.name, s.list_id, s.position`
@@ -461,10 +470,13 @@ async function results(env: Env, id: number) {
       score: r.score, maxScore: r.max_score, violations: r.violations ?? 0,
       joinedAt: r.joined_at, submittedAt: r.submitted_at, submitReason: r.submit_reason,
       extraMin: r.extra_ms ? Math.round(r.extra_ms / 60000) : 0,
-      answers: qs.map((q) => {
-        const c = r.aid ? byAttempt.get(r.aid)?.get(q.id) : undefined;
+      // One column per bank question: letter chosen, "" = given but unanswered, "-" = not in this student's set
+      answers: ((asked: Set<number>) => qs.map((q) => {
+        if (!r.aid) return "";
+        if (!asked.has(q.id)) return "-";
+        const c = byAttempt.get(r.aid)?.get(q.id);
         return c === undefined || c === null ? "" : letters[c];
-      }),
+      }))(new Set<number>(r.q_order ? JSON.parse(r.q_order) : [])),
     })),
   });
 }

@@ -13,6 +13,7 @@ export interface ExamRow {
   ended_at: number | null;
   board_visible: number;
   board_name_mode: "full" | "short" | "id";
+  question_count: number | null; // questions per student drawn from the bank; null = all
   created_at: number;
 }
 
@@ -79,19 +80,26 @@ export async function logEvent(
     .run();
 }
 
-/** Grade an attempt from the server-side answer key. */
+/** Grade an attempt from the server-side answer key, over the questions this student was given. */
 export async function grade(db: D1Database, examId: number, attemptId: number): Promise<{ score: number; max: number }> {
   const { results } = await db
     .prepare(
-      `SELECT q.correct, a.choice FROM questions q
-       LEFT JOIN answers a ON a.question_id = q.id AND a.attempt_id = ?
-       WHERE q.exam_id = ?`
+      `SELECT q.correct, a.choice FROM attempts t
+       JOIN json_each(t.q_order) j
+       JOIN questions q ON q.id = j.value AND q.exam_id = ?
+       LEFT JOIN answers a ON a.question_id = q.id AND a.attempt_id = t.id
+       WHERE t.id = ?`
     )
-    .bind(attemptId, examId)
+    .bind(examId, attemptId)
     .all<{ correct: number; choice: number | null }>();
   let score = 0;
   for (const r of results) if (r.choice !== null && r.choice === r.correct) score++;
   return { score, max: results.length };
+}
+
+/** Questions each student gets: the configured number, capped at the bank size. */
+export function perStudent(e: Pick<ExamRow, "question_count">, bankSize: number): number {
+  return e.question_count ? Math.min(e.question_count, bankSize) : bankSize;
 }
 
 /** Submit (grade + close) an attempt. Idempotent: does nothing if already submitted. */

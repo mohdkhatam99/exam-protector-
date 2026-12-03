@@ -4,7 +4,7 @@ import {
 } from "../lib/util";
 import {
   ExamRow, AttemptRow, getExam, attemptRemaining, baseRemaining, finalizeAttempt, logEvent,
-  GRACE_MS, MAX_STRIKES, violationMessage, VIOLATION_TEXT, IN_EXAM_LISTS,
+  GRACE_MS, MAX_STRIKES, violationMessage, VIOLATION_TEXT, IN_EXAM_LISTS, perStudent,
 } from "../lib/exam";
 
 const DEVICE_COOKIE = "ep_dev";
@@ -188,9 +188,11 @@ async function join(ctx: Ctx) {
     .all<{ id: number; type: string; options: string }>();
   if (!qs.length) throw new HttpError(409, "This exam has no questions yet", "no_questions");
 
-  const qOrder = shuffle(qs.map((q) => q.id));
+  // Question bank: this student's own random set of N questions, in random order.
+  const qOrder = shuffle(qs.map((q) => q.id)).slice(0, perStudent(exam, qs.length));
+  const chosen = new Set(qOrder);
   const optOrders: Record<number, number[]> = {};
-  for (const q of qs) {
+  for (const q of qs.filter((x) => chosen.has(x.id))) {
     const idx = (JSON.parse(q.options) as string[]).map((_, i) => i);
     optOrders[q.id] = q.type === "tf" ? idx : shuffle(idx); // keep True/False in natural order
   }

@@ -170,13 +170,13 @@
       return;
     }
     el.innerHTML = `<div class="table-wrap"><table>
-      <thead><tr><th>Exam</th><th>Status</th><th>Visible to students</th><th>PIN</th><th>Questions</th><th>Student lists</th><th>Time</th><th></th></tr></thead>
+      <thead><tr><th>Exam</th><th>Status</th><th>Visible to students</th><th>PIN</th><th>Questions <span title="per student of bank">(per student)</span></th><th>Student lists</th><th>Time</th><th></th></tr></thead>
       <tbody>${exams.map((e) => `<tr>
         <td><a href="#/exam/${e.id}" dir="auto"><b>${esc(e.title)}</b></a></td>
         <td>${stateBadge(e.state)}</td>
         <td><label class="switch"><input type="checkbox" data-enable="${e.id}" ${e.enabled ? "checked" : ""}> <span class="small">${e.enabled ? "On" : "Off"}</span></label></td>
         <td class="num" dir="ltr">${esc(e.pin)}</td>
-        <td class="num">${e.questionCount}</td>
+        <td class="num">${e.questionCount ? `${e.perStudent} of ${e.bankSize}` : e.bankSize}</td>
         <td dir="auto" class="small">${e.listNames ? esc(e.listNames) : `<span class="badge warn">none</span>`}</td>
         <td class="num">${e.durationMin} min</td>
         <td><div class="row"><a class="btn sm" href="#/exam/${e.id}">Edit</a><a class="btn sm" href="#/monitor/${e.id}">Monitor</a><a class="btn sm" href="#/results/${e.id}">Results</a></div></td>
@@ -246,7 +246,7 @@
       <div class="grid2">
         <div class="stack">
           <section class="card">
-            <div class="row"><h2 style="margin:0">Questions <span class="muted" id="qcount"></span></h2><span class="spacer"></span>
+            <div class="row"><h2 style="margin:0">Question bank <span class="muted" id="qcount"></span></h2><span class="spacer"></span>
               <button class="btn sm" id="add-mcq">+ Multiple choice</button><button class="btn sm" id="add-tf">+ True / False</button></div>
             ${data.locked ? `<p class="badge warn" style="margin-top:10px">Students have joined: questions are locked. Reset the exam to edit them.</p>` : ""}
             <div class="row" style="margin:12px 0">
@@ -277,6 +277,9 @@
               <div class="field"><label class="switch"><input type="checkbox" id="en" ${e.enabled ? "checked" : ""}> Visible on student site</label></div>
               <div class="field"><label for="t">Title</label><input id="t" value="${esc(e.title)}" maxlength="200" dir="auto" required></div>
               <div class="field"><label for="d">Time limit (minutes)</label><input id="d" type="number" min="1" max="600" value="${e.durationMin}" ${e.state !== "idle" ? "disabled" : ""}></div>
+              <div class="field"><label for="qn">Questions per student</label>
+                <input id="qn" type="number" min="1" max="500" placeholder="All questions" value="${e.questionCount ?? ""}" ${data.locked ? "disabled" : ""}>
+                <p class="muted small" id="qn-help"></p></div>
               <div class="field"><label>Student lists</label>${listChecks(e.listIds)}
                 ${data.locked ? `<p class="muted small">Students have joined: you can add lists, but not remove a list whose students already joined.</p>` : ""}</div>
               <div class="field"><label class="switch"><input type="checkbox" id="bv" ${e.boardVisible ? "checked" : ""}> Show on scoreboard</label></div>
@@ -313,6 +316,7 @@
       if (r) document.getElementById("pin").textContent = r.pin;
     };
     wireListChecks(document.getElementById("sf"));
+    document.getElementById("qn").oninput = updateBankHelp;
     document.getElementById("sf").onsubmit = async (ev) => {
       ev.preventDefault();
       const body = {
@@ -322,6 +326,7 @@
         boardNameMode: document.getElementById("nm").value,
       };
       if (e.state === "idle") body.durationMin = Number(document.getElementById("d").value);
+      if (!data.locked) body.questionCount = Number(document.getElementById("qn").value) || null;
       body.listIds = checkedLists(document.getElementById("sf"));
       if (await act(() => call("PUT", `/api/admin/exams/${id}`, body), "Settings saved")) examEdit(id);
     };
@@ -337,8 +342,22 @@
       dirty = true;
       document.getElementById("dirty").textContent = "Unsaved changes";
     };
+    // The question list is the exam's bank; each student gets "Questions per student" of them at random.
+    function updateBankHelp() {
+      const qn = document.getElementById("qn");
+      const help = document.getElementById("qn-help");
+      if (!qn || !help) return;
+      const n = Number(qn.value) || 0;
+      help.textContent = !n
+        ? `Every student gets all ${qs.length} questions (shuffled).`
+        : n > qs.length
+          ? `⚠ The bank has only ${qs.length} questions. Add more or lower this number.`
+          : `Each student gets ${n} random questions from the bank of ${qs.length}, a different set per student. Marks are out of ${n}.`;
+      help.style.color = n > qs.length ? "var(--danger)" : "";
+    }
     function drawQs() {
       document.getElementById("qcount").textContent = `(${qs.length})`;
+      updateBankHelp();
       if (!qs.length) {
         $qs.innerHTML = `<div class="empty">No questions yet. Add them above or import a CSV/Excel file.</div>`;
         return;
