@@ -57,7 +57,12 @@ body { min-height: 100vh; min-height: 100dvh; }
 .progress > div { height: 100%; background: var(--primary); transition: width .2s; }
 
 .qnum { color: var(--muted); font-weight: 700; font-size: .9rem; margin-bottom: 6px; }
-.qtext { font-size: 1.2rem; font-weight: 600; margin-bottom: 16px; white-space: pre-wrap; unicode-bidi: plaintext; }
+/* Question text size follows the student's أ− / أ+ choice (--zoom on the card). */
+.qcard { font-size: calc(1rem * var(--zoom, 1)); }
+.qtools { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.qtools .qnum { margin: 0; flex: 1; min-width: 8em; }
+.qtools .btn { min-height: 36px; padding: 4px 10px; font-size: .9rem; }
+.qtext { font-size: 1.2em; font-weight: 600; margin-bottom: 16px; white-space: pre-wrap; unicode-bidi: plaintext; }
 .options { display: grid; gap: 10px; }
 .opt {
   display: flex; gap: 12px; align-items: flex-start; text-align: start; width: 100%;
@@ -67,8 +72,8 @@ body { min-height: 100vh; min-height: 100dvh; }
 .opt:hover { border-color: color-mix(in srgb, var(--primary) 50%, var(--border)); }
 .opt[aria-checked="true"] { border-color: var(--primary); background: var(--primary-soft); }
 .opt .letter {
-  flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
-  background: var(--surface-2); font-weight: 800; font-size: .9rem;
+  flex: none; width: 1.9em; height: 1.9em; border-radius: 50%; display: grid; place-items: center;
+  background: var(--surface-2); font-weight: 800; font-size: .9em;
 }
 .opt[aria-checked="true"] .letter { background: var(--primary); color: var(--primary-ink); }
 .opt .otext { padding-top: 3px; unicode-bidi: plaintext; white-space: pre-wrap; }

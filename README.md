@@ -146,6 +146,7 @@ The exam can't start if the number is bigger than the bank. The number is locked
 - **Timer** is server-side. Every request checks the time left, so changing the phone clock does nothing. Late answers are rejected; expired attempts are auto-graded and submitted.
 - **Correct answers never reach the browser.** Grading happens only on the server. Question order and option order are shuffled per student.
 - **Name lock**: a database unique key (exam + student). Each device gets an HttpOnly cookie, and a device can be in only one active exam. Only the admin can free a name (**Reset**).
+- **Text size**: students can enlarge the question and options with the **أ− / أ+** buttons (remembered on the device). Pinch-zoom and browser zoom also work, and none of these count as a violation.
 - **Autosave**: every answer is saved immediately. If the connection drops, unsent answers are kept on the phone and sent when it returns. Rejoining on the same device resumes the attempt.
 - **Anti-cheating (browser level)**: fullscreen is required. Leaving fullscreen or switching tab or app triggers a warning overlay and an alert to the admin, and the 3rd time locks the student. Copy, paste, cut, right-click and common shortcuts are blocked and logged.
   - iPhone Safari cannot do fullscreen for web pages. On iPhones, tab and app switches are still detected.
@@ -192,3 +193,4 @@ The end-to-end tests cover:
 - question bank: each student gets their own random N questions, marked out of N
 - a new scoreboard screen shows started exams automatically
 - reopening an ended exam for an absent student; duplicating an exam
+- the أ− / أ+ text size buttons

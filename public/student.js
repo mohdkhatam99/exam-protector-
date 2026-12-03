@@ -24,7 +24,13 @@
   const errText = (e) => AR_ERR[e?.code] || "حدث خطأ. حاول مرة أخرى.";
   const fsSupported = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
 
+  // Text size for questions (أ− / أ+), remembered on this device.
+  const ZOOMS = [0.9, 1, 1.15, 1.3, 1.5, 1.75, 2];
+  const loadZoom = () => { try { const z = Number(localStorage.getItem("ep_zoom")); return ZOOMS.includes(z) ? z : 1; } catch { return 1; } };
+  const saveZoom = (z) => { try { localStorage.setItem("ep_zoom", String(z)); } catch {} };
+
   const S = {
+    zoom: loadZoom(),
     home: null, // last /state response
     view: "loading", // list | pin | names | waiting | gate | exam | submitted | empty
     exam: null, // exam chosen in the join flow {id,title}
@@ -414,8 +420,13 @@
     // The site is Arabic; a question written in English keeps a left-to-right card and A–F letters.
     const label = (o, i) => (q.type === "tf" ? (i === 0 ? "صح" : "خطأ") : o);
     const letter = (i) => (q.type === "tf" ? (i === 0 ? "✓" : "✗") : rtl ? AR_LETTERS[i] : LETTERS[i]);
-    return `<section class="card" aria-labelledby="qt" dir="${rtl ? "rtl" : "ltr"}" lang="${rtl ? "ar" : "en"}">
-      <div class="qnum" dir="rtl">السؤال ${S.cur + 1} من ${S.questions.length}${q.type === "tf" ? " · صح / خطأ" : ""}</div>
+    const zi = ZOOMS.indexOf(S.zoom);
+    return `<section class="card qcard" aria-labelledby="qt" dir="${rtl ? "rtl" : "ltr"}" lang="${rtl ? "ar" : "en"}" style="--zoom:${S.zoom}">
+      <div class="qtools" dir="rtl">
+        <div class="qnum">السؤال ${S.cur + 1} من ${S.questions.length}${q.type === "tf" ? " · صح / خطأ" : ""}</div>
+        <button class="btn" id="zout" aria-label="تصغير الخط" ${zi <= 0 ? "disabled" : ""}>أ−</button>
+        <button class="btn" id="zin" aria-label="تكبير الخط" ${zi >= ZOOMS.length - 1 ? "disabled" : ""}>أ+</button>
+      </div>
       <div class="qtext" id="qt">${esc(q.text)}</div>
       <div class="options" role="radiogroup" aria-labelledby="qt">
         ${q.options.map((o, i) => `<button class="opt" role="radio" aria-checked="${chosen === i}" data-i="${i}">
@@ -456,6 +467,14 @@
     on("grid", () => { S.showGrid = true; renderExam(); });
     on("back-q", () => { S.showGrid = false; renderExam(); });
     on("submit", submitExam);
+    const zoomBy = (d) => {
+      const z = ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, ZOOMS.indexOf(S.zoom) + d))];
+      S.zoom = z;
+      saveZoom(z);
+      renderExam();
+    };
+    on("zout", () => zoomBy(-1));
+    on("zin", () => zoomBy(1));
   }
 
   // ---------- autosave ----------

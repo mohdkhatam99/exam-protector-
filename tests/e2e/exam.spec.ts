@@ -586,3 +586,30 @@ test("reopen an ended exam for a student who missed it; duplicate an exam for a 
   expect(d.questions.map((q: any) => q.text)).toEqual(["Reopen Exam Q1: pick Correct", "Reopen Exam Q2: this is true"]);
   expect(d.locked).toBe(false);
 });
+
+test("students can enlarge the question text, and the size is remembered", async ({ browser }) => {
+  const { ctx: admin } = await adminLogin(browser);
+  const ex = await createExam(admin, "Zoom Exam", { listIds: [9002] });
+  await control(admin, ex.id, "start");
+  const st = await newStudent(browser);
+  await joinAs(st, "Zoom Exam", ex.pin, "Hana Khalil");
+  await startAnswering(st);
+
+  const size = () => st.locator(".qtext").evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  const before = await size();
+  await st.click("#zin");
+  await st.click("#zin");
+  expect(await size()).toBeGreaterThan(before * 1.25);
+  await st.click("#zout");
+  const mid = await size();
+  expect(mid).toBeLessThan(before * 1.25);
+  expect(mid).toBeGreaterThan(before);
+  // Changing the size raises no warning.
+  const mon = await (await admin.request.get(`/api/admin/exams/${ex.id}/monitor`)).json();
+  expect(mon.students.find((s: any) => s.name === "Hana Khalil").violations).toBe(0);
+  // Remembered after a reload.
+  await st.reload();
+  await startAnswering(st);
+  expect(await size()).toBeCloseTo(mid, 1);
+  await control(admin, ex.id, "end");
+});
