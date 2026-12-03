@@ -90,7 +90,9 @@
       return paint(1, `<div class="center"><div><h1>Results coming soon</h1><p>Please check back shortly</p></div></div>`);
     }
     if (!exams.length) {
-      return paint(1, `<div class="center"><div><h1>Waiting for results…</h1></div></div>`);
+      return paint(1, screen.auto
+        ? `<div class="center"><div><h1>Results coming soon</h1><p>Please check back shortly</p></div></div>`
+        : `<div class="center"><div><h1>Waiting for results…</h1></div></div>`);
     }
     const multi = exams.length > 1;
     let shown;

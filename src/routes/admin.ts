@@ -548,9 +548,10 @@ async function screens(env: Env) {
 async function updateScreen(req: Request, env: Env, id: number) {
   const b = await readJson(req);
   const mode = String(b.mode);
-  if (!["blank", "single", "split", "rotate"].includes(mode)) throw new HttpError(400, "Bad mode");
+  if (!["auto", "blank", "single", "split", "rotate"].includes(mode)) throw new HttpError(400, "Bad mode");
   if (!Array.isArray(b.examIds) || b.examIds.length > 12) throw new HttpError(400, "Bad exam selection");
   const ids = b.examIds.map((x: unknown) => int(x, 1, 1e12, "examId"));
+  if (["single", "split", "rotate"].includes(mode) && !ids.length) throw new HttpError(400, "Tick at least one exam for this layout, or choose Automatic.");
   if (mode === "single" && ids.length > 1) throw new HttpError(400, "Full-screen layout shows one exam. Use split or rotate for several.");
   if (mode === "split" && ids.length > 4) throw new HttpError(400, "Split layout shows up to 4 exams");
   const rotate = int(b.rotateSec ?? 15, 5, 600, "Rotate seconds");

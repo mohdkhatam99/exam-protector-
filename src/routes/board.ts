@@ -4,7 +4,7 @@ import { ExamRow, sweepExam } from "../lib/exam";
 // POST /api/board/register {name} → registers (or re-uses) a named screen
 async function register(req: Request, env: Env) {
   const name = str((await readJson(req)).name, 60, "Screen name");
-  await env.DB.prepare("INSERT OR IGNORE INTO screens (name, created_at, last_seen) VALUES (?, ?, ?)")
+  await env.DB.prepare("INSERT OR IGNORE INTO screens (name, mode, created_at, last_seen) VALUES (?, 'auto', ?, ?)")
     .bind(name, Date.now(), Date.now()).run();
   return json({ ok: true, name });
 }
@@ -24,9 +24,19 @@ async function feed(env: Env, url: URL) {
   if (!screen.last_seen || now - screen.last_seen > 10_000)
     await env.DB.prepare("UPDATE screens SET last_seen = ? WHERE id = ?").bind(now, screen.id).run();
 
-  const ids: number[] = JSON.parse(screen.exam_ids);
+  let ids: number[] = JSON.parse(screen.exam_ids);
+  let mode: string = screen.mode;
+  if (mode === "auto") {
+    // Every exam that has started, is switched on for students and is shown on the scoreboard.
+    const { results } = await env.DB.prepare(
+      `SELECT id FROM exams WHERE enabled = 1 AND board_visible = 1 AND state IN ('running','paused','ended')
+       ORDER BY started_at DESC, id DESC LIMIT 12`
+    ).all<{ id: number }>();
+    ids = results.map((r) => r.id);
+    mode = ids.length > 4 ? "rotate" : "split";
+  }
   const exams = [];
-  if (screen.mode !== "blank" && ids.length) {
+  if (mode !== "blank" && ids.length) {
     const { results } = await env.DB.prepare(
       `SELECT * FROM exams WHERE id IN (${ids.map(() => "?").join(",")}) AND board_visible = 1`
     ).bind(...ids).all<ExamRow>();
@@ -53,7 +63,7 @@ async function feed(env: Env, url: URL) {
       });
     }
   }
-  return json({ screen: { name: screen.name, mode: screen.mode, rotateSec: screen.rotate_sec }, exams, now });
+  return json({ screen: { name: screen.name, mode, auto: screen.mode === "auto", rotateSec: screen.rotate_sec }, exams, now });
 }
 
 export async function handleBoard(req: Request, env: Env, path: string, url: URL): Promise<Response> {

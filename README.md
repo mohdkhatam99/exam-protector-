@@ -115,7 +115,7 @@ The exam can't start if the number is bigger than the bank. The number is locked
 - [ ] All of the day's exams have their questions and the correct student lists ticked.
 - [ ] The Wi-Fi in the hall works and reaches the site from a phone.
 - [ ] Monitor(s) outside: open `/board` in a browser, register "Screen A", press **fullscreen**.
-- [ ] Admin → Scoreboard: choose what each screen shows (or "Blank – Results coming soon").
+- [ ] Admin → Scoreboard: a new screen is on **Automatic** (every started exam that is switched on and has “Show” ticked). Or pick a layout and tick exams, or "Blank – Results coming soon".
 
 **Before students arrive**
 - [ ] Admin → Exams: switch **on** only today's exams. Check PINs (regenerate if a PIN leaked).
@@ -155,7 +155,7 @@ The Workers free plan allows 100,000 requests/day. A rough estimate is **student
 ## 8. Project layout
 
 ```
-migrations/          D1 schema (0001_init, 0002_exam_lists, 0003_question_count)
+migrations/          D1 schema (0001_init … 0004_screen_auto)
 scripts/seed.sql     demo data
 src/index.ts         router (site files + /api/*)
 src/static.ts        serves public/ files bundled into src/static.gen.ts (generated, gitignored)

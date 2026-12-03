@@ -752,7 +752,7 @@
   // ---------- scoreboard screens ----------
   async function screens() {
     $view.innerHTML = `<div class="page-head"><h1>Scoreboard</h1><span class="spacer"></span><a class="btn" href="/board" target="_blank" rel="noopener">Open /board ↗</a></div>
-      <p class="muted">Open <b>/board</b> on each monitor and give it a name (e.g. “Screen A”). It then appears here, and changes reach the screen within a few seconds.</p>
+      <p class="muted">Open <b>/board</b> on each monitor and give it a name (e.g. “Screen A”). It then appears here, and changes reach the screen within a few seconds. A new screen starts on <b>Automatic</b>: it shows every exam that has started, is switched on for students and has “Show” ticked below.</p>
       <div class="grid2"><div class="stack" id="scr"><div class="empty">Loading…</div></div>
         <section class="card"><h2>Exams on the scoreboard</h2><p class="muted small">Show/hide switch and name style per exam.</p><div id="ex"></div></section></div>`;
     const [{ screens }, { exams }] = await Promise.all([call("GET", "/api/admin/screens"), call("GET", "/api/admin/exams")]);
@@ -777,6 +777,7 @@
       <h3><span class="dot ${s.online ? "on" : ""}" title="${s.online ? "online" : "offline"}"></span><span dir="auto">${esc(s.name)}</span><span class="spacer"></span>
         <button class="btn sm danger" data-rm>Remove</button></h3>
       <div class="field"><label>Layout</label><select data-mode>
+        <option value="auto" ${s.mode === "auto" ? "selected" : ""}>Automatic – every started exam (ticked exams ignored)</option>
         <option value="blank" ${s.mode === "blank" ? "selected" : ""}>Blank – “Results coming soon”</option>
         <option value="single" ${s.mode === "single" ? "selected" : ""}>One exam, full screen</option>
         <option value="split" ${s.mode === "split" ? "selected" : ""}>Split – 2 to 4 exams side by side</option>
@@ -787,7 +788,10 @@
     el.querySelectorAll(".screen-card").forEach((card) => {
       const sid = card.dataset.sid;
       const modeSel = card.querySelector("[data-mode]");
-      const syncRot = () => card.querySelector("[data-rot]").classList.toggle("hidden", modeSel.value !== "rotate");
+      const syncRot = () => {
+        card.querySelector("[data-rot]").classList.toggle("hidden", !["rotate", "auto"].includes(modeSel.value));
+        card.querySelector(".checks").closest(".field").classList.toggle("hidden", ["auto", "blank"].includes(modeSel.value));
+      };
       modeSel.onchange = syncRot;
       syncRot();
       card.querySelector("[data-save]").onclick = () => {

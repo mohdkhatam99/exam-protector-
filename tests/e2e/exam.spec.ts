@@ -499,3 +499,37 @@ test("import questions in the M1–M4 format; options that refer to others keep 
   expect(r.rows.find((x: any) => x.name === "Omar Yousef").score).toBe(5);
   await control(admin, ex.id, "end");
 });
+
+test("a new scoreboard screen is automatic: it shows started exams without any setup", async ({ browser }) => {
+  const { ctx: admin, page: ap } = await adminLogin(browser);
+  const ex = await createExam(admin, "Auto Board Exam");
+  const boardCtx = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+  const board = await boardCtx.newPage();
+  await board.goto("/board/");
+  await board.fill("#reg-name", "Screen Auto");
+  await board.click("#reg-form > button");
+
+  await control(admin, ex.id, "start");
+  await expect(board.locator(".col", { hasText: "Auto Board Exam" })).toBeVisible({ timeout: 10_000 });
+  const st = await newStudent(browser);
+  await joinAs(st, "Auto Board Exam", ex.pin, "فاطمة علي");
+  await startAnswering(st);
+  await answerAllCorrectAndSubmit(st);
+  await control(admin, ex.id, "end");
+  await expect(board.locator(".r", { hasText: "فاطمة علي" })).toContainText("2", { timeout: 10_000 });
+
+  // Admin page: the new screen is on Automatic and the exam ticks are hidden.
+  await ap.goto("/admin/#/screens");
+  const card = ap.locator(".screen-card", { hasText: "Screen Auto" });
+  await expect(card.locator("[data-mode]")).toHaveValue("auto");
+  await expect(card.locator(".checks")).toBeHidden();
+  // A layout with no exam ticked is refused.
+  await card.locator("[data-mode]").selectOption("split");
+  await card.locator(".checks input:checked").evaluateAll((els) => els.forEach((e) => ((e as HTMLInputElement).checked = false)));
+  await card.locator("[data-save]").click();
+  await expect(ap.locator(".toast")).toContainText("Tick at least one exam");
+
+  // Switching the exam off for students removes it from the automatic screen.
+  await admin.request.put(`/api/admin/exams/${ex.id}`, { data: { enabled: false } });
+  await expect(board.locator(".col", { hasText: "Auto Board Exam" })).toHaveCount(0, { timeout: 10_000 });
+});
