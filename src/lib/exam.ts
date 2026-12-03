@@ -11,7 +11,6 @@ export interface ExamRow {
   paused_at: number | null;
   paused_total_ms: number;
   ended_at: number | null;
-  list_id: number | null;
   board_visible: number;
   board_name_mode: "full" | "short" | "id";
   created_at: number;

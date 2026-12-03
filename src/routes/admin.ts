@@ -125,13 +125,6 @@ async function parseListIds(env: Env, v: unknown): Promise<number[]> {
   return ids;
 }
 
-function setListsStmts(env: Env, examId: number, ids: number[]) {
-  return [
-    env.DB.prepare("DELETE FROM exam_lists WHERE exam_id = ?").bind(examId),
-    ...ids.map((l) => env.DB.prepare("INSERT INTO exam_lists (exam_id, list_id) VALUES (?, ?)").bind(examId, l)),
-  ];
-}
-
 async function hasAttempts(env: Env, examId: number) {
   return !!(await env.DB.prepare("SELECT 1 FROM attempts WHERE exam_id = ? LIMIT 1").bind(examId).first());
 }
@@ -158,12 +151,15 @@ async function createExam(req: Request, env: Env) {
   const title = str(b.title, 200, "Title");
   const duration = int(b.durationMin, 1, 600, "Time limit");
   const listIds = await parseListIds(env, b.listIds);
-  const res = await env.DB.prepare(
-    "INSERT INTO exams (title, duration_min, pin, created_at) VALUES (?, ?, ?, ?)"
-  ).bind(title, duration, randomPin(), Date.now()).run();
-  const id = res.meta.last_row_id;
-  if (listIds.length) await env.DB.batch(setListsStmts(env, id, listIds));
-  return json({ id });
+  // One transaction: the exam and its list links are created together or not at all.
+  const [res] = await env.DB.batch([
+    env.DB.prepare("INSERT INTO exams (title, duration_min, pin, created_at) VALUES (?, ?, ?, ?)")
+      .bind(title, duration, randomPin(), Date.now()),
+    // The batch is one transaction and D1 runs writes one at a time, so MAX(id) is the exam just inserted.
+    env.DB.prepare("INSERT INTO exam_lists (exam_id, list_id) SELECT (SELECT MAX(id) FROM exams), value FROM json_each(?)")
+      .bind(JSON.stringify(listIds)),
+  ]);
+  return json({ id: res.meta.last_row_id });
 }
 
 async function getExamDetail(env: Env, id: number) {
@@ -186,27 +182,33 @@ async function updateExam(req: Request, env: Env, id: number) {
   const boardVisible = b.boardVisible !== undefined ? (b.boardVisible ? 1 : 0) : e.board_visible;
   const mode = b.boardNameMode !== undefined ? String(b.boardNameMode) : e.board_name_mode;
   if (!["full", "short", "id"].includes(mode)) throw new HttpError(400, "Bad name display mode");
-  let listIds: number[] | null = null;
-  if (b.listIds !== undefined) {
-    listIds = await parseListIds(env, b.listIds);
-    const current = await examListIds(env.DB, id);
-    const removed = current.filter((l) => !listIds!.includes(l));
-    if (removed.length) {
-      const used = await env.DB.prepare(
-        `SELECT 1 FROM attempts a JOIN list_students s ON s.id = a.list_student_id
-         WHERE a.exam_id = ? AND s.list_id IN (${removed.map(() => "?").join(",")}) LIMIT 1`
-      ).bind(id, ...removed).first();
-      if (used) throw new HttpError(409, "Students from a list you removed already joined this exam. Reset the exam first.");
-    }
-  }
+  const listIds = b.listIds !== undefined ? await parseListIds(env, b.listIds) : null;
   if (duration !== e.duration_min && e.state !== "idle")
     throw new HttpError(409, "Time limit can't change after the exam has started. Use “add extra time” per student instead.");
-  await env.DB.batch([
+  const stmts = [
     env.DB.prepare(
       "UPDATE exams SET title = ?, duration_min = ?, enabled = ?, board_visible = ?, board_name_mode = ? WHERE id = ?"
     ).bind(title, duration, enabled, boardVisible, mode, id),
-    ...(listIds ? setListsStmts(env, id, listIds) : []),
-  ]);
+  ];
+  if (listIds) {
+    const wanted = JSON.stringify(listIds);
+    stmts.push(
+      // Unlink lists that were unticked, but never one whose students already joined.
+      // The check is part of the DELETE itself, so a student joining at the same moment can't slip through.
+      env.DB.prepare(
+        `DELETE FROM exam_lists WHERE exam_id = ?1 AND list_id NOT IN (SELECT value FROM json_each(?2))
+           AND NOT EXISTS (SELECT 1 FROM attempts a JOIN list_students s ON s.id = a.list_student_id
+                           WHERE a.exam_id = ?1 AND s.list_id = exam_lists.list_id)`
+      ).bind(id, wanted),
+      env.DB.prepare("INSERT OR IGNORE INTO exam_lists (exam_id, list_id) SELECT ?, value FROM json_each(?)").bind(id, wanted)
+    );
+  }
+  await env.DB.batch(stmts);
+  if (listIds) {
+    const kept = (await examListIds(env.DB, id)).filter((l) => !listIds.includes(l));
+    if (kept.length)
+      throw new HttpError(409, "Settings saved, but a list you unticked was kept: its students already joined this exam. Reset the exam to remove it.");
+  }
   return json({ ok: true });
 }
 

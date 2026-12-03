@@ -250,21 +250,28 @@
       <p class="error" id="err"></p>
       <button class="btn primary block" id="join" disabled>This is me – join</button></div>`;
     const $names = document.getElementById("names");
-    const groups = [...new Set(S.students.map((s) => s.grp))];
-    if (groups.length === 1) S.group = groups[0];
+    // Group by list id (two lists may share a name); label with the list name.
+    const groups = [...new Map(S.students.map((s) => [s.grpId, s.grp])).entries()].map(([id, name]) => ({ id, name }));
+    const dupNames = new Set(groups.map((g) => g.name).filter((n, i, a) => a.indexOf(n) !== i));
+    const label = (g) => (dupNames.has(g.name) ? `${g.name} (#${g.id})` : g.name);
+    if (groups.length === 1) S.group = groups[0].id;
+    const resetPick = () => { S.pickedId = null; document.getElementById("join").disabled = true; };
     const draw = () => {
       const q = document.getElementById("q").value.trim().toLowerCase();
       // Several groups (lists) on this exam: pick your group first, unless searching.
       if (!q && !S.group) {
+        resetPick(); // a name picked from search results must not stay selected out of sight
         $names.innerHTML = `<p class="muted small" style="margin:0">Choose your group:</p>` +
-          groups.map((g) => `<button class="name-btn group-btn" data-g="${esc(g)}"><span class="name" dir="auto">${esc(g)}</span>
-            <span class="muted small">${S.students.filter((s) => s.grp === g).length} students ›</span></button>`).join("");
-        $names.querySelectorAll(".group-btn").forEach((b) => b.addEventListener("click", () => { S.group = b.dataset.g; draw(); }));
+          groups.map((g) => `<button class="name-btn group-btn" data-g="${g.id}"><span class="name" dir="auto">${esc(label(g))}</span>
+            <span class="muted small">${S.students.filter((s) => s.grpId === g.id).length} students ›</span></button>`).join("");
+        $names.querySelectorAll(".group-btn").forEach((b) => b.addEventListener("click", () => { S.group = Number(b.dataset.g); draw(); }));
         return;
       }
-      const list = S.students.filter((s) => (q ? s.name.toLowerCase().includes(q) || (s.code || "").toLowerCase().includes(q) : s.grp === S.group));
+      const list = S.students.filter((s) => (q ? s.name.toLowerCase().includes(q) || (s.code || "").toLowerCase().includes(q) : s.grpId === S.group));
+      if (S.pickedId && !list.some((s) => s.id === S.pickedId)) resetPick();
+      const cur = groups.find((g) => g.id === S.group);
       const head = !q && groups.length > 1
-        ? `<button class="back" id="chg" style="margin:0">‹ Group: <bdi>${esc(S.group)}</bdi> (change)</button>` : "";
+        ? `<button class="back" id="chg" style="margin:0">‹ Group: <bdi>${esc(cur ? label(cur) : "")}</bdi> (change)</button>` : "";
       $names.innerHTML = head + (list.length
         ? list.map((s) => `<button class="name-btn" role="listitem" data-id="${s.id}" ${s.taken ? "disabled" : ""} aria-pressed="${S.pickedId === s.id}">
             <span class="name" dir="auto">${esc(s.name)}</span>
@@ -273,7 +280,7 @@
             ${s.taken ? `<span class="badge">taken</span>` : ""}</button>`).join("")
         : `<p class="muted">No matching names.</p>`);
       const chg = document.getElementById("chg");
-      if (chg) chg.onclick = () => { S.group = null; S.pickedId = null; document.getElementById("join").disabled = true; draw(); };
+      if (chg) chg.onclick = () => { S.group = null; resetPick(); draw(); };
       $names.querySelectorAll(".name-btn").forEach((b) =>
         b.addEventListener("click", () => {
           S.pickedId = Number(b.dataset.id);

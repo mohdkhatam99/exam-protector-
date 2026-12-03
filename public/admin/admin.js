@@ -199,6 +199,7 @@
   }
   function wireListChecks(root) {
     const f = root.querySelector(".list-filter");
+    if (f) f.onkeydown = (e) => e.key === "Enter" && e.preventDefault(); // don't submit the form
     if (f) f.oninput = () => root.querySelectorAll(".list-checks label").forEach((l) => l.classList.toggle("hidden", !l.dataset.name.includes(f.value.trim().toLowerCase())));
   }
   const checkedLists = (root) => [...root.querySelectorAll(".list-checks input:checked")].map((c) => Number(c.value));

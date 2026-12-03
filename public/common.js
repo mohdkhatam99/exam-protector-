@@ -59,19 +59,27 @@ window.EP = (() => {
   function poller(fn, getInterval) {
     let timer = null;
     let stopped = false;
+    let running = false; // a tick is in flight
+    let again = false; // now() was called during that tick
     async function tick() {
       if (stopped) return;
+      if (running) { again = true; return; } // never start a second loop
+      clearTimeout(timer);
+      running = true;
       try {
         await fn();
       } catch (e) {
         console.warn(e);
       }
-      if (!stopped) timer = setTimeout(tick, typeof getInterval === "function" ? getInterval() : getInterval);
+      running = false;
+      if (stopped) return;
+      if (again) { again = false; return tick(); }
+      timer = setTimeout(tick, typeof getInterval === "function" ? getInterval() : getInterval);
     }
     return {
-      start() { stopped = false; clearTimeout(timer); tick(); },
+      start() { stopped = false; tick(); },
       stop() { stopped = true; clearTimeout(timer); },
-      now() { clearTimeout(timer); tick(); },
+      now() { tick(); },
     };
   }
 

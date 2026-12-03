@@ -138,7 +138,7 @@ async function verify(ctx: Ctx) {
   const exam = await checkPin(ctx, int(body.examId, 1, 1e12, "examId"), body.pin);
   const { results } = await ctx.env.DB
     .prepare(
-      `SELECT s.id, s.name, s.student_code AS code, l.name AS grp, (a.id IS NOT NULL) AS taken
+      `SELECT s.id, s.name, s.student_code AS code, l.name AS grp, l.id AS grpId, (a.id IS NOT NULL) AS taken
        FROM list_students s JOIN student_lists l ON l.id = s.list_id
        LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
        WHERE ${IN_EXAM_LISTS} ORDER BY l.name, s.list_id, s.position`
@@ -168,6 +168,14 @@ async function join(ctx: Ctx) {
     if (mine.exam_id === exam.id && mine.list_student_id === student.id) return reply(ctx, { ok: true, resumed: true });
     throw new HttpError(409, "This device is already in another exam. Ask the proctor to reset it.", "device_busy");
   }
+  // The same person can appear in two linked lists: block a second attempt by student ID.
+  if (student.student_code) {
+    const twice = await db
+      .prepare("SELECT 1 FROM attempts WHERE exam_id = ? AND student_code = ? LIMIT 1")
+      .bind(exam.id, student.student_code)
+      .first();
+    if (twice) throw new HttpError(409, "This student ID has already joined this exam. Ask the proctor if this is you.", "name_taken");
+  }
   const busy = await db
     .prepare("SELECT 1 FROM attempts WHERE list_student_id = ? AND status = 'active' LIMIT 1")
     .bind(student.id)
@@ -190,11 +198,15 @@ async function join(ctx: Ctx) {
   try {
     const res = await db
       .prepare(
+        // Inserted only if the student's list is still linked to the exam at this instant
+        // (an admin may be unlinking it right now).
         `INSERT INTO attempts (exam_id, list_student_id, student_name, student_code, device_hash, q_order, opt_orders, joined_at, last_seen)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8
+         WHERE EXISTS (SELECT 1 FROM list_students s WHERE s.id = ?2 AND ${IN_EXAM_LISTS.replace("?", "?1")})`
       )
-      .bind(exam.id, student.id, student.name, student.student_code, ctx.deviceHash, JSON.stringify(qOrder), JSON.stringify(optOrders), Date.now(), Date.now())
+      .bind(exam.id, student.id, student.name, student.student_code, ctx.deviceHash, JSON.stringify(qOrder), JSON.stringify(optOrders), Date.now())
       .run();
+    if (!res.meta.changes) throw new HttpError(404, "Name not found in this exam's list", "bad_name");
     await logEvent(db, exam.id, res.meta.last_row_id, "joined", "info", `👋 ${exam.title} – ${student.name} joined`);
   } catch (e: any) {
     if (String(e?.message || e).includes("UNIQUE")) throw new HttpError(409, "This name is already taken. Ask the proctor if this is you.", "name_taken");

@@ -352,3 +352,50 @@ test("exam linked to some lists only: other groups' students cannot join", async
   expect(v2.students.length).toBe(10);
   await admin.request.put(`/api/admin/exams/${ex.id}`, { data: { enabled: false } });
 });
+
+test("review fixes: Enter in list filter, stale picked name, same student in two linked lists", async ({ browser }) => {
+  const { ctx: admin, page: ap } = await adminLogin(browser);
+
+  // Enter in "Filter lists…" must not submit the New exam form.
+  await ap.goto("/admin/#/exams");
+  await ap.click("#new");
+  await ap.fill("#dlg #t", "Filter test");
+  await ap.fill("#dlg .list-filter", "10 - B");
+  await ap.press("#dlg .list-filter", "Enter");
+  await expect(ap.locator("#dlg")).toBeVisible();
+  await expect(ap.locator("#dlg .list-checks label", { hasText: "Grade 10 - A" })).toBeHidden();
+  await ap.locator("#dlg .list-checks label", { hasText: "Grade 10 - B" }).locator("input").check();
+  await ap.click("#dlg button.primary");
+  await expect(ap.locator("h1", { hasText: "Filter test" })).toBeVisible();
+  const created = await (await admin.request.get(`/api/admin/exams/${Number(ap.url().split("/").pop())}`)).json();
+  expect(created.exam.listIds).toEqual([9002]);
+
+  // Student: pick a name from search, clear search → selection is dropped.
+  const ex = await createExam(admin, "Picker test");
+  const st = await newStudent(browser);
+  await enterPin(st, "Picker test", ex.pin);
+  await st.fill("#q", "Omar");
+  await st.locator(".name-btn", { hasText: "Omar Yousef" }).click();
+  await expect(st.locator("#join")).toBeEnabled();
+  await st.fill("#q", "");
+  await expect(st.locator(".group-btn")).toHaveCount(2);
+  await expect(st.locator("#join")).toBeDisabled();
+
+  // Same student (same ID) in two linked lists can only sit the exam once.
+  const up = await admin.request.post("/api/admin/lists", { data: { name: "Make-up group", students: [{ name: "Omar Yousef", code: "2024005" }] } });
+  const makeup = (await up.json()).id;
+  const ex2 = await createExam(admin, "Twice test", { listIds: [9001, makeup] });
+  const v = await (await st.request.post("/api/student/verify", { data: { examId: ex2.id, pin: ex2.pin } })).json();
+  const [first, second] = v.students.filter((s: any) => s.code === "2024005");
+  expect(first.grpId).not.toBe(second.grpId);
+  expect((await st.request.post("/api/student/join", { data: { examId: ex2.id, pin: ex2.pin, studentId: first.id } })).ok()).toBeTruthy();
+  const other = await newStudent(browser);
+  const dup = await other.request.post("/api/student/join", { data: { examId: ex2.id, pin: ex2.pin, studentId: second.id } });
+  expect(dup.status()).toBe(409);
+
+  // A list whose students joined can't be unlinked; the admin is told so.
+  const res = await admin.request.put(`/api/admin/exams/${ex2.id}`, { data: { listIds: [makeup] } });
+  expect(res.status()).toBe(409);
+  expect((await (await admin.request.get(`/api/admin/exams/${ex2.id}`)).json()).exam.listIds).toEqual([9001, makeup]);
+  for (const id of [ex.id, ex2.id]) await admin.request.put(`/api/admin/exams/${id}`, { data: { enabled: false } });
+});
