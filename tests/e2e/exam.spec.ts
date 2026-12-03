@@ -533,3 +533,52 @@ test("a new scoreboard screen is automatic: it shows started exams without any s
   await admin.request.put(`/api/admin/exams/${ex.id}`, { data: { enabled: false } });
   await expect(board.locator(".col", { hasText: "Auto Board Exam" })).toHaveCount(0, { timeout: 10_000 });
 });
+
+test("reopen an ended exam for a student who missed it; duplicate an exam for a repeat", async ({ browser }) => {
+  const { ctx: admin, page: ap } = await adminLogin(browser);
+  const ex = await createExam(admin, "Reopen Exam", { listIds: [9001] });
+  await control(admin, ex.id, "start");
+  const ali = await newStudent(browser);
+  await joinAs(ali, "Reopen Exam", ex.pin, "Ali Hassan");
+  await startAnswering(ali);
+  await answerAllCorrectAndSubmit(ali);
+  await control(admin, ex.id, "end");
+
+  // Admin reopens it from the exam page.
+  await ap.goto(`/admin/#/exam/${ex.id}`);
+  await ap.locator("#ctl [data-a='reopen']").click();
+  await expect(ap.locator(".toast")).toHaveText("Exam reopened – students can join");
+  await expect(ap.locator("#ctl [data-a='start']")).toBeVisible();
+
+  // The absent student can now join, waits, then gets the full time after Start.
+  const sara = await newStudent(browser);
+  await joinAs(sara, "Reopen Exam", ex.pin, "Sara Ahmed");
+  await expect(sara.getByText("أنت في غرفة الانتظار")).toBeVisible();
+  // The student who already submitted cannot join again.
+  const ali2 = await newStudent(browser);
+  await enterPin(ali2, "Reopen Exam", ex.pin);
+  await expect(ali2.locator(".name-btn", { hasText: "Ali Hassan" })).toHaveCount(0);
+  await control(admin, ex.id, "start");
+  await startAnswering(sara);
+  await answerAllCorrectAndSubmit(sara);
+
+  const r = await (await admin.request.get(`/api/admin/exams/${ex.id}/results`)).json();
+  const sub = r.rows.filter((x: any) => x.status === "submitted").map((x: any) => [x.name, x.score]).sort();
+  expect(sub).toEqual([["Ali Hassan", 2], ["Sara Ahmed", 2]]);
+  await control(admin, ex.id, "end");
+
+  // Duplicate: same questions and lists, new PIN, switched off, not started.
+  await ap.goto(`/admin/#/exam/${ex.id}`);
+  await ap.click("#dup");
+  await expect(ap).toHaveURL(/#\/exam\/\d+$/);
+  await expect(ap).not.toHaveURL(new RegExp(`#/exam/${ex.id}$`));
+  const copyId = Number(ap.url().split("/").pop());
+  const d = await (await admin.request.get(`/api/admin/exams/${copyId}`)).json();
+  expect(d.exam.title).toBe("Reopen Exam (copy)");
+  expect(d.exam.state).toBe("idle");
+  expect(d.exam.enabled).toBeFalsy();
+  expect(d.exam.pin).not.toBe(ex.pin);
+  expect(d.exam.listIds).toEqual([9001]);
+  expect(d.questions.map((q: any) => q.text)).toEqual(["Reopen Exam Q1: pick Correct", "Reopen Exam Q2: this is true"]);
+  expect(d.locked).toBe(false);
+});

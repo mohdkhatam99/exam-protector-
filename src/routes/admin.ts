@@ -163,6 +163,26 @@ async function createExam(req: Request, env: Env) {
   return json({ id: res.meta.last_row_id });
 }
 
+/** Copy an exam (settings, question bank, linked lists) under a new PIN, switched off and not started. */
+async function duplicateExam(env: Env, id: number) {
+  const e = await mustExam(env, id);
+  const db = env.DB;
+  const title = (e.title + " (copy)").slice(0, 200);
+  const [res] = await db.batch([
+    db.prepare(
+      `INSERT INTO exams (title, duration_min, pin, enabled, board_visible, board_name_mode, question_count, created_at)
+       SELECT ?, duration_min, ?, 0, board_visible, board_name_mode, question_count, ? FROM exams WHERE id = ?`
+    ).bind(title, randomPin(), Date.now(), id),
+    // Same batch = one transaction, so MAX(id) is the copy just inserted.
+    db.prepare(
+      `INSERT INTO questions (exam_id, position, type, text, options, correct)
+       SELECT (SELECT MAX(id) FROM exams), position, type, text, options, correct FROM questions WHERE exam_id = ? ORDER BY position`
+    ).bind(id),
+    db.prepare("INSERT INTO exam_lists (exam_id, list_id) SELECT (SELECT MAX(id) FROM exams), list_id FROM exam_lists WHERE exam_id = ?").bind(id),
+  ]);
+  return json({ id: res.meta.last_row_id, title });
+}
+
 async function getExamDetail(env: Env, id: number) {
   const e = await mustExam(env, id);
   const { results } = await env.DB.prepare("SELECT type, text, options, correct FROM questions WHERE exam_id = ? ORDER BY position")
@@ -263,6 +283,16 @@ async function control(req: Request, env: Env, id: number) {
     case "resume":
     case "end":
       return control2(db, e, action, now);
+    case "reopen": {
+      // Back to the waiting room for students who have not sat it yet. Submitted marks are kept,
+      // and those students stay locked out unless the admin resets them one by one.
+      if (e.state !== "ended") throw new HttpError(409, "Only an ended exam can be reopened");
+      await db.prepare(
+        "UPDATE exams SET state = 'idle', enabled = 1, started_at = NULL, paused_at = NULL, paused_total_ms = 0, ended_at = NULL WHERE id = ? AND state = 'ended'"
+      ).bind(id).run();
+      await logEvent(db, id, null, "exam_reopened", "info", `🔁 ${e.title} reopened – submitted marks are kept`);
+      break;
+    }
     case "reset": {
       await db.batch([
         db.prepare("DELETE FROM answers WHERE attempt_id IN (SELECT id FROM attempts WHERE exam_id = ?)").bind(id),
@@ -591,6 +621,7 @@ export async function handleAdmin(req: Request, env: Env, path: string, url: URL
       if (sub === "questions" && m === "PUT") return saveQuestions(req, env, id);
       if (sub === "pin" && m === "POST") return regeneratePin(env, id);
       if (sub === "control" && m === "POST") return control(req, env, id);
+      if (sub === "duplicate" && m === "POST") return duplicateExam(env, id);
       if (sub === "monitor" && m === "GET") return monitor(env, id, url);
       if (sub === "results" && m === "GET") return results(env, id);
     }

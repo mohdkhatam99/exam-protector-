@@ -137,6 +137,10 @@ The exam can't start if the number is bigger than the bank. The number is locked
 - [ ] **Results → Excel** to download marks, per-question answers and the answer key.
 - [ ] Switch the exam **off** so it disappears from the student site.
 
+**After the exam: a student missed it, or a repeat**
+- **Reopen** (on an ended exam): it goes back to the waiting room with the same PIN. Marks already submitted are kept and those students can't rejoin. Students who haven't sat it join; press **Start** and they get the full time. To let one student retake, **Reset** that student in the Live monitor first.
+- **Duplicate exam** (exam page → bottom): a new exam with the same questions, lists and settings and a new PIN, switched off. Use it for a full repeat sitting, so the first sitting's results stay separate.
+
 ## 7. How it works
 
 - **Timer** is server-side. Every request checks the time left, so changing the phone clock does nothing. Late answers are rejected; expired attempts are auto-graded and submitted.
@@ -186,3 +190,5 @@ The end-to-end tests cover:
 - importing the M1–M4 question format, and options like “كل ما ذكر” / “1 و 2” keeping their order
 - exams linked to some lists only
 - question bank: each student gets their own random N questions, marked out of N
+- a new scoreboard screen shows started exams automatically
+- reopening an ended exam for an absent student; duplicating an exam

@@ -295,8 +295,8 @@
           </section>
           <section class="card">
             <h2>Danger zone</h2>
-            <div class="row"><button class="btn danger" id="reset">Reset exam</button><button class="btn danger" id="del">Delete exam</button></div>
-            <p class="muted small">Reset clears all attempts, answers and alerts and returns the exam to “not started”.</p>
+            <div class="row"><button class="btn" id="dup">Duplicate exam</button><button class="btn danger" id="reset">Reset exam</button><button class="btn danger" id="del">Delete exam</button></div>
+            <p class="muted small"><b>Duplicate</b> makes a new exam with the same questions, lists and settings and a new PIN (for a repeat sitting; results stay separate). <b>Reset</b> clears all attempts, answers and alerts and returns the exam to “not started”.</p>
           </section>
         </div>
       </div>`;
@@ -308,7 +308,7 @@
       e.state === "idle" ? ctlBtn("start", "▶ Start", "primary")
       : e.state === "running" ? ctlBtn("pause", "⏸ Pause") + ctlBtn("end", "⏹ End", "danger")
       : e.state === "paused" ? ctlBtn("resume", "▶ Resume", "primary") + ctlBtn("end", "⏹ End", "danger")
-      : `<span class="muted">This exam has ended. Reset it to run again.</span>`;
+      : ctlBtn("reopen", "🔁 Reopen", "primary") + `<span class="muted small">Ended. Reopen lets students who have not sat it join (marks are kept), or Duplicate it for a full repeat.</span>`;
     ctl.querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => controlExam(id, b.dataset.a, () => examEdit(id))));
 
     document.getElementById("regen").onclick = async () => {
@@ -332,6 +332,14 @@
       if (await act(() => call("PUT", `/api/admin/exams/${id}`, body), "Settings saved")) examEdit(id);
     };
     document.getElementById("reset").onclick = () => controlExam(id, "reset", () => examEdit(id));
+    document.getElementById("dup").onclick = async () => {
+      if (!confirm("Make a copy of this exam with the same questions, lists and settings, and a new PIN?")) return;
+      try {
+        const r = await call("POST", `/api/admin/exams/${id}/duplicate`);
+        toast(`Created “${r.title}”. Switch it on when you need it.`);
+        location.hash = `#/exam/${r.id}`;
+      } catch (err) { toast(err.message, 4000); }
+    };
     document.getElementById("del").onclick = async () => {
       if (!confirm(`Delete “${e.title}” with all its questions, attempts and results? This cannot be undone.`)) return;
       if (await act(() => call("DELETE", `/api/admin/exams/${id}`), "Exam deleted")) location.hash = "#/exams";
@@ -443,10 +451,11 @@
     const msgs = {
       end: "End this exam now? Everyone still answering is submitted automatically.",
       reset: "Reset this exam? ALL attempts, answers, scores and alerts are deleted and every name is freed.",
+      reopen: "Reopen this exam?\n\nIt goes back to the waiting room. Students who have not sat it (e.g. absent) can join; press Start when they are ready and they get the full time.\n\nSubmitted marks are kept, and those students cannot rejoin. To let one of them retake, use Reset on that student in the Live monitor.",
       pause: null, start: null, resume: null,
     };
     if (msgs[action] && !confirm(msgs[action])) return;
-    if (await act(() => call("POST", `/api/admin/exams/${id}/control`, { action }), { start: "Exam started", pause: "Exam paused", resume: "Exam resumed", end: "Exam ended", reset: "Exam reset" }[action])) after?.();
+    if (await act(() => call("POST", `/api/admin/exams/${id}/control`, { action }), { start: "Exam started", pause: "Exam paused", resume: "Exam resumed", end: "Exam ended", reset: "Exam reset", reopen: "Exam reopened – students can join" }[action])) after?.();
   }
 
   // ---------- import helpers ----------
@@ -585,7 +594,7 @@
         el.innerHTML = (e.state === "idle" ? b("start", "▶ Start exam", "primary")
           : e.state === "running" ? b("pause", "⏸ Pause") + b("end", "⏹ End exam", "danger")
           : e.state === "paused" ? b("resume", "▶ Resume", "primary") + b("end", "⏹ End exam", "danger")
-          : `<span class="muted">Exam ended.</span>`) + `<span class="spacer"></span><a class="btn" href="#/results/${id}">Results</a><a class="btn" href="#/exam/${id}">Edit</a>`;
+          : b("reopen", "🔁 Reopen", "primary") + `<span class="muted small">Exam ended.</span>`) + `<span class="spacer"></span><a class="btn" href="#/results/${id}">Results</a><a class="btn" href="#/exam/${id}">Edit</a>`;
         el.querySelectorAll("[data-a]").forEach((x) => (x.onclick = () => controlExam(id, x.dataset.a, () => { lastState = null; activePoll.now(); })));
       }
       const c = d.counts;
