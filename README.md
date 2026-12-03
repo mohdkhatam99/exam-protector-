@@ -52,6 +52,8 @@ npm run deploy
 
 The app is then live at `https://exam-protector.<your-subdomain>.workers.dev`.
 
+The files in `public/` are bundled into the Worker by `scripts/embed-static.mjs`, which wrangler runs automatically before `dev` and `deploy`. There is no separate static-asset upload. That upload fails behind proxies that rewrite the `Authorization` header.
+
 **Using your own domain:** in the Cloudflare dashboard go to Workers & Pages → exam-protector → Settings → Domains & Routes → Add → Custom domain, for example `exam.yourschool.com`. The domain must be on Cloudflare DNS.
 
 ## 3. Admin password
@@ -154,7 +156,9 @@ The Workers free plan allows 100,000 requests/day. A rough estimate is **student
 ```
 migrations/          D1 schema (0001_init, 0002_exam_lists, 0003_question_count)
 scripts/seed.sql     demo data
-src/index.ts         router (static assets + /api/*)
+src/index.ts         router (site files + /api/*)
+src/static.ts        serves public/ files bundled into src/static.gen.ts (generated, gitignored)
+scripts/embed-static.mjs  builds src/static.gen.ts from public/
 src/lib/             util (crypto, cookies, rate limit), exam (timer, grading, sweeping)
 src/routes/          student.ts, admin.ts, board.ts
 public/              student site (index.html, student.js), admin/, board/, templates/, vendor/xlsx

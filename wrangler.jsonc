@@ -3,19 +3,14 @@
   "name": "exam-protector",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
-  "assets": {
-    "directory": "./public",
-    "binding": "ASSETS",
-    "html_handling": "auto-trailing-slash",
-    "not_found_handling": "none",
-    "run_worker_first": ["/api/*"]
-  },
+  // The site files in public/ are bundled into the Worker (src/static.gen.ts) by this build step.
+  "build": { "command": "node scripts/embed-static.mjs", "watch_dir": "public" },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "exam-protector",
       // Replace with the id printed by: npx wrangler d1 create exam-protector
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "5fe78016-a8d3-492b-b9a1-7c223e68ecb8",
       "migrations_dir": "migrations"
     }
   ],

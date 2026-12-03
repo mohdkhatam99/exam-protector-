@@ -10,7 +10,7 @@
     "db:migrate:remote": "wrangler d1 migrations apply exam-protector --remote",
     "db:seed:remote": "wrangler d1 execute exam-protector --remote --file scripts/seed.sql",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc -p .",
+    "typecheck": "node scripts/embed-static.mjs && tsc -p .",
     "test": "vitest run",
     "test:e2e": "playwright test --trace off"
   },

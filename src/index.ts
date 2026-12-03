@@ -2,11 +2,12 @@ import { Env, HttpError, json } from "./lib/util";
 import { handleStudent } from "./routes/student";
 import { handleAdmin } from "./routes/admin";
 import { handleBoard } from "./routes/board";
+import { serveStatic } from "./static";
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(req);
+    if (!url.pathname.startsWith("/api/")) return serveStatic(req, url);
 
     try {
       // CSRF defence: state-changing requests must come from our own origin.
