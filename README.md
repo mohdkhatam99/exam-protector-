@@ -10,7 +10,7 @@ Built on **Cloudflare Workers + D1** with a plain HTML/CSS/JS frontend.
 | `/admin` | Proctor / admin | Exams, questions, student lists, live monitor, results, scoreboard control |
 | `/board` | Monitor outside the hall | Live "Name – mark" list of submitted students |
 
-Arabic is supported throughout: names, questions and options can be in Arabic. An Arabic question is shown right-to-left, with option letters أ ب ج د and True/False shown as صح / خطأ.
+The student site is in **Arabic** (right-to-left, Arabic messages and errors). The admin pages and scoreboard are in English. Names, questions and options can be in Arabic or English. An Arabic question is shown right-to-left, with option letters أ ب ج د and True/False shown as صح / خطأ.
 
 ---
 

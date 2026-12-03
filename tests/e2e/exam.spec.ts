@@ -33,7 +33,7 @@ test("full flow: create exam in UI → enable → join with PIN → answer → s
   await ap.click("#saveq");
   await expect(ap.locator(".toast")).toHaveText("Questions saved");
 
-  // Not enabled yet → student sees "No exam available" only if nothing else is on.
+  // Not enabled yet → student sees "لا يوجد اختبار متاح" only if nothing else is on.
   const pin = (await ap.locator("#pin").innerText()).trim();
   expect(pin).toMatch(/^\d{6}$/);
   await ap.check("#en");
@@ -62,7 +62,7 @@ test("full flow: create exam in UI → enable → join with PIN → answer → s
   await expect(st.locator(".name-btn", { hasText: "Hana Khalil" })).toHaveCount(0); // group B student not shown
   await st.locator(".name-btn", { hasText: "Sara Ahmed" }).click();
   await st.click("#join");
-  await expect(st.getByText("You're in the waiting room")).toBeVisible();
+  await expect(st.getByText("أنت في غرفة الانتظار")).toBeVisible();
 
   // Admin presses Start → student is let in.
   await ap.locator("#ctl [data-a='start']").click();
@@ -75,8 +75,8 @@ test("full flow: create exam in UI → enable → join with PIN → answer → s
 
   for (let i = 0; i < 2; i++) {
     const t = await st.locator(".qtext").innerText();
-    await choose(st, t.includes("Water") ? "Oxygen" : "True");
-    await expect(st.locator("#save")).toHaveText(/saved/);
+    await choose(st, t.includes("Water") ? "Oxygen" : "صح");
+    await expect(st.locator("#save")).toHaveText(/تم حفظ/);
     if (i === 0) await st.click("#next");
   }
   // Refresh mid-exam: answers survive.
@@ -85,7 +85,7 @@ test("full flow: create exam in UI → enable → join with PIN → answer → s
   await st.click("#grid");
   await expect(st.locator(".grid button.answered")).toHaveCount(2);
   await st.click("#submit");
-  await expect(st.getByText("Your exam has been submitted ✅")).toBeVisible();
+  await expect(st.getByText("تم تسليم اختبارك ✅")).toBeVisible();
   await expect(st.getByText(/\d+\/\d+/)).toHaveCount(0); // no score shown to the student
 
   // Board shows "Sara Ahmed – 2/2", highlighted.
@@ -108,17 +108,17 @@ test("two exams at once, wrong PIN, PIN of another exam, name taken, one device 
   const a = await newStudent(browser);
   // wrong PIN
   await enterPin(a, "Biology", "000000");
-  await expect(a.locator("#err")).toHaveText("Wrong PIN for this exam");
+  await expect(a.locator("#err")).toHaveText("رمز خاطئ لهذا الاختبار");
   // Geography PIN must not open Biology
   await a.fill("#pin", geo.pin);
   await a.click("#go");
-  await expect(a.locator("#err")).toHaveText("Wrong PIN for this exam");
+  await expect(a.locator("#err")).toHaveText("رمز خاطئ لهذا الاختبار");
   await a.fill("#pin", bio.pin);
   await a.click("#go");
   await a.fill("#q", "Omar");
   await a.locator(".name-btn", { hasText: "Omar Yousef" }).click();
   await a.click("#join");
-  await expect(a.getByText("You're in the waiting room")).toBeVisible();
+  await expect(a.getByText("أنت في غرفة الانتظار")).toBeVisible();
 
   // Second device: same name in the same exam is taken.
   const b = await newStudent(browser);
@@ -145,7 +145,7 @@ test("two exams at once, wrong PIN, PIN of another exam, name taken, one device 
   await b.click(".back");
   await b.click(".back");
   await joinAs(b, "Geography", geo.pin, "Hana Khalil");
-  await expect(b.getByText("You're in the waiting room")).toBeVisible();
+  await expect(b.getByText("أنت في غرفة الانتظار")).toBeVisible();
 
   // Start both with "Start all"-like calls, answer both.
   await control(admin, bio.id, "start");
@@ -155,11 +155,11 @@ test("two exams at once, wrong PIN, PIN of another exam, name taken, one device 
   await answerAllCorrectAndSubmit(a);
   // B answers only the first question it is shown (right if it is the T/F one, wrong otherwise)
   const t = await b.locator(".qtext").innerText();
-  await choose(b, t.includes("pick Correct") ? "Wrong 1" : "True");
-  await expect(b.locator("#save")).toHaveText(/saved/);
+  await choose(b, t.includes("pick Correct") ? "Wrong 1" : "صح");
+  await expect(b.locator("#save")).toHaveText(/تم حفظ/);
   await b.click("#grid");
   await b.click("#submit");
-  await expect(b.getByText("Your exam has been submitted ✅")).toBeVisible();
+  await expect(b.getByText("تم تسليم اختبارك ✅")).toBeVisible();
 
   // Results are separated per exam.
   const rb = await (await admin.request.get(`/api/admin/exams/${bio.id}/results`)).json();
@@ -197,8 +197,8 @@ test("tab switch alerts the admin monitor, 3 violations lock the student, admin 
   await expect(ap.locator("#mrows tr", { hasText: "Yusuf Ibrahim" })).toContainText("Answering");
 
   await simulateTabSwitch(st);
-  await expect(st.locator("#overlay-title")).toHaveText("You left the exam");
-  await expect(st.locator("#overlay-text")).toContainText("Warning 1 of 3");
+  await expect(st.locator("#overlay-title")).toHaveText("لقد غادرت الاختبار");
+  await expect(st.locator("#overlay-text")).toContainText("التحذير 1 من 3");
   await expect(ap.locator(".feed .ev", { hasText: "History – Yusuf Ibrahim left the exam tab (1st time)" })).toBeVisible({ timeout: 8000 });
   await expect(ap.locator("#mrows tr", { hasText: "Yusuf Ibrahim" })).toContainText("Flagged");
 
@@ -208,10 +208,10 @@ test("tab switch alerts the admin monitor, 3 violations lock the student, admin 
   await expect(ap.locator(".feed .ev", { hasText: "tried to copy" })).toBeVisible({ timeout: 8000 });
 
   await simulateTabSwitch(st);
-  await expect(st.locator("#overlay-text")).toContainText("Warning 2 of 3");
+  await expect(st.locator("#overlay-text")).toContainText("التحذير 2 من 3");
   await st.click("#overlay-btn");
   await simulateTabSwitch(st);
-  await expect(st.locator("#overlay-title")).toHaveText("You are locked");
+  await expect(st.locator("#overlay-title")).toHaveText("تم قفل اختبارك");
   await expect(ap.locator(".feed .ev", { hasText: "was locked after 3 violations" })).toBeVisible({ timeout: 8000 });
   const row = ap.locator("#mrows tr", { hasText: "Yusuf Ibrahim" });
   await expect(row).toContainText("Locked");
@@ -244,11 +244,11 @@ test("auto-submit when time ends", async ({ browser }) => {
   await control(admin, ex.id, "start");
   await startAnswering(st);
   const t = await st.locator(".qtext").innerText();
-  await choose(st, t.includes("pick Correct") ? "Correct" : "True");
-  await expect(st.locator("#save")).toHaveText(/saved/);
+  await choose(st, t.includes("pick Correct") ? "Correct" : "صح");
+  await expect(st.locator("#save")).toHaveText(/تم حفظ/);
 
   // Wait out the 1-minute timer (+ grace) without submitting.
-  await expect(st.getByText("Your exam has been submitted ✅")).toBeVisible({ timeout: 80_000 });
+  await expect(st.getByText("تم تسليم اختبارك ✅")).toBeVisible({ timeout: 80_000 });
   const r = await (await admin.request.get(`/api/admin/exams/${ex.id}/results`)).json();
   const ali = r.rows.find((x: any) => x.name === "Ali Hassan");
   expect(ali.status).toBe("submitted");
@@ -266,7 +266,7 @@ test("empty state updates without refresh when an exam is enabled", async ({ bro
   const { exams } = await (await admin.request.get("/api/admin/exams")).json();
   for (const e of exams) if (e.enabled) await admin.request.put(`/api/admin/exams/${e.id}`, { data: { enabled: false } });
   const st = await newStudent(browser);
-  await expect(st.getByText("No exam available")).toBeVisible();
+  await expect(st.getByText("لا يوجد اختبار متاح")).toBeVisible();
   await admin.request.put(`/api/admin/exams/9001`, { data: { enabled: true } });
   await expect(st.locator(".exam-card", { hasText: "Physics" })).toBeVisible({ timeout: 10_000 });
 });
@@ -320,11 +320,11 @@ test("import Arabic questions and a student list from CSV", async ({ browser }) 
     const t = await st.locator(".qtext").innerText();
     if (t.includes("نجم")) await choose(st, "صح");
     else await choose(st, "المشتري");
-    await expect(st.locator("#save")).toHaveText(/saved/);
+    await expect(st.locator("#save")).toHaveText(/تم حفظ/);
     if (i === 0) await st.click("#next");
   }
   await st.click("#submit");
-  await expect(st.getByText("Your exam has been submitted ✅")).toBeVisible();
+  await expect(st.getByText("تم تسليم اختبارك ✅")).toBeVisible();
   const r = await (await admin.request.get(`/api/admin/exams/${ex.id}/results`)).json();
   expect(r.rows.find((x: any) => x.name === "Sara Ahmed").score).toBe(2);
   await control(admin, ex.id, "end");
@@ -428,7 +428,7 @@ test("question bank: each student gets their own random N questions, marked out 
     const st = await newStudent(browser);
     await joinAs(st, "Bank exam", ex.pin, name);
     await startAnswering(st);
-    await expect(st.locator(".qnum")).toContainText("of 3");
+    await expect(st.locator(".qnum")).toContainText("من 3");
     const q = await (await st.request.get("/api/student/questions")).json();
     expect(q.questions).toHaveLength(3);
     sets.push(q.questions.map((x: any) => x.id).sort().join(","));
@@ -436,11 +436,11 @@ test("question bank: each student gets their own random N questions, marked out 
       // answer all 3 correctly and submit → 3/3
       for (let i = 0; i < 3; i++) {
         await choose(st, "Correct");
-        await expect(st.locator("#save")).toHaveText(/saved/);
+        await expect(st.locator("#save")).toHaveText(/تم حفظ/);
         if (i < 2) await st.click("#next");
       }
       await st.click("#submit");
-      await expect(st.getByText("Your exam has been submitted ✅")).toBeVisible();
+      await expect(st.getByText("تم تسليم اختبارك ✅")).toBeVisible();
     }
   }
   // three students all getting the identical 3-of-10 set by chance: ~1 in 14,400

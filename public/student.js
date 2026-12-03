@@ -2,6 +2,26 @@
   const { esc, api, toast, fmtTime, poller } = EP;
   const $app = document.getElementById("app");
   const LETTERS = "ABCDEF";
+
+  // Server errors are sent with a code; show them to students in Arabic.
+  const AR_ERR = {
+    wrong_pin: "رمز خاطئ لهذا الاختبار",
+    rate_limited: "محاولات خاطئة كثيرة. انتظر بضع دقائق ثم حاول مرة أخرى.",
+    not_available: "هذا الاختبار غير متاح",
+    ended: "انتهى هذا الاختبار",
+    no_list: "لا توجد قائمة طلاب مرتبطة بهذا الاختبار بعد",
+    bad_name: "الاسم غير موجود في قائمة هذا الاختبار",
+    device_busy: "هذا الجهاز مسجّل في اختبار آخر. اطلب من المراقب إعادة ضبطه.",
+    name_taken: "هذا الاسم محجوز. اطلب المراقب إذا كان هذا اسمك.",
+    no_questions: "لا توجد أسئلة في هذا الاختبار بعد",
+    locked: "تم قفل اختبارك. اطلب المراقب.",
+    waiting: "لم يبدأ الاختبار بعد",
+    paused: "الاختبار متوقف مؤقتاً",
+    submitted: "تم تسليم الاختبار",
+    no_attempt: "لست مسجلاً في أي اختبار",
+    offline: "لا يوجد اتصال. جارٍ إعادة المحاولة…",
+  };
+  const errText = (e) => AR_ERR[e?.code] || "حدث خطأ. حاول مرة أخرى.";
   const fsSupported = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
 
   const S = {
@@ -75,7 +95,7 @@
     if (!a || a.status === "submitted") {
       if (S.attemptId && S.view !== "submitted") {
         // Our attempt vanished: the proctor reset it.
-        toast("Your exam session was reset by the proctor.");
+        toast("أعاد المراقب ضبط جلستك في الاختبار.");
         leaveExamMode();
         S.attemptId = null;
         S.questions = null;
@@ -84,7 +104,7 @@
       if (["pin", "names"].includes(S.view)) {
         // Mid join flow: stay unless the exam was disabled.
         if (!S.home.exams.some((e) => e.id === S.exam?.id)) {
-          toast("That exam is no longer available.");
+          toast("هذا الاختبار لم يعد متاحاً.");
           return go("list");
         }
         return;
@@ -110,7 +130,7 @@
     hideLockedIfAny();
     if (a.status === "paused") {
       if (S.view !== "exam" && S.view !== "gate") go("gate");
-      return showOverlay("⏸️", "Exam paused", "The proctor has paused the exam. Your timer is stopped. Please wait.", null);
+      return showOverlay("⏸️", "الاختبار متوقف مؤقتاً", "أوقف المراقب الاختبار مؤقتاً، والمؤقت متوقف. يرجى الانتظار.", null);
     }
     if (a.status === "answering") {
       if (!S.away) hideOverlay();
@@ -129,7 +149,7 @@
 
   // ---------- views ----------
   function brand() {
-    return `<div class="brand"><span class="brand-mark">✓</span> Exam Protector</div>`;
+    return `<div class="brand"><span class="brand-mark">✓</span> حارس الاختبار</div>`;
   }
 
   function render() {
@@ -137,16 +157,16 @@
     if (v === "empty") {
       $app.innerHTML = `<div class="center-screen">
         <div class="big-icon">📝</div>
-        <h1>No exam available</h1>
-        <p class="muted">This page updates by itself when your exam opens. No need to refresh.</p></div>`;
+        <h1>لا يوجد اختبار متاح</h1>
+        <p class="muted">ستتحدّث هذه الصفحة تلقائياً عند فتح اختبارك، لا حاجة لإعادة التحميل.</p></div>`;
     } else if (v === "list") {
       const exams = S.home.exams;
-      $app.innerHTML = `${brand()}<h1>Choose your exam</h1><p class="muted">Tap your exam and enter the PIN your proctor gives you.</p>
+      $app.innerHTML = `${brand()}<h1>اختر اختبارك</h1><p class="muted">اضغط على اختبارك وأدخل الرمز الذي يعطيك إياه المراقب.</p>
         <div class="exam-list">${exams.map((e) => `
           <button class="exam-card" data-id="${e.id}" ${e.state === "ended" ? "disabled" : ""}>
             <div><div class="title" dir="auto">${esc(e.title)}</div>
-            <div class="muted small">${e.duration_min} minutes · ${stateLabel(e.state)}</div></div>
-            <span class="chev">›</span>
+            <div class="muted small">${e.duration_min} دقيقة · ${stateLabel(e.state)}</div></div>
+            <span class="chev">‹</span>
           </button>`).join("")}</div>`;
       $app.querySelectorAll(".exam-card").forEach((b) =>
         b.addEventListener("click", () => {
@@ -158,13 +178,13 @@
       );
     } else if (v === "pin") {
       $app.innerHTML = `<div class="panel">
-        <button class="back" id="back">‹ All exams</button>
+        <button class="back" id="back">› كل الاختبارات</button>
         <h1 dir="auto">${esc(S.exam.title)}</h1>
         <form id="pinform" class="card" autocomplete="off">
-          <label for="pin">Exam PIN</label>
+          <label for="pin">رمز الاختبار (PIN)</label>
           <input id="pin" class="pin-input" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="••••••" required>
           <p class="error" id="err"></p>
-          <button class="btn primary block" id="go">Continue</button>
+          <button class="btn primary block" id="go">متابعة</button>
         </form></div>`;
       const $pin = document.getElementById("pin");
       $pin.focus();
@@ -173,7 +193,7 @@
       document.getElementById("pinform").onsubmit = async (ev) => {
         ev.preventDefault();
         const err = document.getElementById("err");
-        if ($pin.value.length !== 6) return (err.textContent = "The PIN has 6 digits.");
+        if ($pin.value.length !== 6) return (err.textContent = "الرمز مكوّن من 6 أرقام.");
         const btn = document.getElementById("go");
         btn.disabled = true;
         try {
@@ -184,7 +204,7 @@
           S.group = null;
           go("names");
         } catch (e) {
-          err.textContent = e.message;
+          err.textContent = errText(e);
           btn.disabled = false;
         }
       };
@@ -194,10 +214,10 @@
       const a = S.home.attempt;
       $app.innerHTML = `<div class="center-screen">
         <div class="big-icon">⏳</div>
-        <h1>You're in the waiting room</h1>
+        <h1>أنت في غرفة الانتظار</h1>
         <p><bdi class="name">${esc(a.name)}</bdi> · <bdi>${esc(a.examTitle)}</bdi></p>
-        <p class="muted">The exam starts when the proctor presses Start. Keep this page open.<br>You will need to switch to fullscreen when it starts.</p>
-        <p class="muted small">Time allowed: ${a.durationMin} minutes</p></div>`;
+        <p class="muted">يبدأ الاختبار عندما يضغط المراقب على «ابدأ». أبقِ هذه الصفحة مفتوحة.<br>ستحتاج إلى الانتقال إلى وضع ملء الشاشة عند البدء.</p>
+        <p class="muted small">الوقت المسموح: ${a.durationMin} دقيقة</p></div>`;
     } else if (v === "gate") {
       const a = S.home.attempt;
       $app.innerHTML = `<div class="center-screen">
@@ -205,16 +225,16 @@
         <h1 dir="auto">${esc(a.examTitle)}</h1>
         <p><bdi class="name">${esc(a.name)}</bdi></p>
         <div class="card" style="text-align:start;max-width:440px">
-          <p><b>Before you start:</b></p>
+          <p><b>قبل أن تبدأ:</b></p>
           <ul style="margin:0 0 .5em;padding-inline-start:1.2em">
-            <li>The exam runs in ${fsSupported ? "<b>fullscreen</b>" : "this tab"}. Do not leave it.</li>
-            <li>Switching apps, tabs or windows${fsSupported ? ", or leaving fullscreen," : ""} is reported to the proctor.</li>
-            <li>After ${S.maxStrikes} warnings you are locked out until the proctor unlocks you.</li>
-            <li>Your answers save automatically.</li>
+            <li>${fsSupported ? "يعمل الاختبار في <b>وضع ملء الشاشة</b>. لا تغادره." : "يعمل الاختبار في هذه الصفحة. لا تغادرها."}</li>
+            <li>التبديل إلى تطبيق أو تبويب أو نافذة أخرى${fsSupported ? "، أو الخروج من ملء الشاشة،" : ""} يتم إبلاغ المراقب به.</li>
+            <li>بعد ${S.maxStrikes} تحذيرات يُقفل اختبارك حتى يفتحه المراقب.</li>
+            <li>تُحفظ إجاباتك تلقائياً.</li>
           </ul>
         </div>
-        <button class="btn primary" id="start" style="min-width:240px;margin-top:10px">${fsSupported ? "Enter fullscreen & start" : "Start exam"}</button>
-        ${fsSupported ? "" : `<p class="muted small">Fullscreen is not supported on this device. Tab and app switches are still monitored.</p>`}
+        <button class="btn primary" id="start" style="min-width:240px;margin-top:10px">${fsSupported ? "ادخل وضع ملء الشاشة وابدأ" : "ابدأ الاختبار"}</button>
+        ${fsSupported ? "" : `<p class="muted small">جهازك لا يدعم وضع ملء الشاشة، وسيتم مراقبة التبديل بين التطبيقات والتبويبات.</p>`}
       </div>`;
       document.getElementById("start").onclick = startExamUI;
     } else if (v === "exam") {
@@ -224,9 +244,9 @@
       const a = S.home.attempt;
       $app.innerHTML = `<div class="center-screen">
         <div class="big-icon">✅</div>
-        <h1>Your exam has been submitted ✅</h1>
+        <h1>تم تسليم اختبارك ✅</h1>
         <p class="muted"><bdi>${esc(a.examTitle)}</bdi> · <bdi class="name">${esc(a.name)}</bdi></p>
-        <button class="btn" id="done" style="margin-top:16px">Done</button></div>`;
+        <button class="btn" id="done" style="margin-top:16px">تم</button></div>`;
       document.getElementById("done").onclick = () => {
         dismiss(a.id);
         S.attemptId = null;
@@ -237,18 +257,18 @@
   }
 
   function stateLabel(s) {
-    return { idle: "Not started", running: "In progress", paused: "Paused", ended: "Ended" }[s] || s;
+    return { idle: "لم يبدأ", running: "جارٍ الآن", paused: "متوقف مؤقتاً", ended: "انتهى" }[s] || s;
   }
 
   function renderNames() {
     $app.innerHTML = `<div class="panel" style="margin-top:4vh">
-      <button class="back" id="back">‹ Back</button>
-      <h1>Pick your name</h1>
-      <p class="muted"><bdi>${esc(S.exam.title)}</bdi>. Your name will be locked to this device.</p>
-      <input id="q" type="search" placeholder="Search your name or ID…" dir="auto" autocomplete="off">
+      <button class="back" id="back">› رجوع</button>
+      <h1>اختر اسمك</h1>
+      <p class="muted">الاختبار: <bdi>${esc(S.exam.title)}</bdi> – سيُقفل اسمك على هذا الجهاز.</p>
+      <input id="q" type="search" placeholder="ابحث عن اسمك أو رقمك…" dir="auto" autocomplete="off">
       <div class="names" id="names" role="list"></div>
       <p class="error" id="err"></p>
-      <button class="btn primary block" id="join" disabled>This is me – join</button></div>`;
+      <button class="btn primary block" id="join" disabled>هذا أنا – انضمام</button></div>`;
     const $names = document.getElementById("names");
     // Group by list id (two lists may share a name); label with the list name.
     const groups = [...new Map(S.students.map((s) => [s.grpId, s.grp])).entries()].map(([id, name]) => ({ id, name }));
@@ -261,9 +281,9 @@
       // Several groups (lists) on this exam: pick your group first, unless searching.
       if (!q && !S.group) {
         resetPick(); // a name picked from search results must not stay selected out of sight
-        $names.innerHTML = `<p class="muted small" style="margin:0">Choose your group:</p>` +
-          groups.map((g) => `<button class="name-btn group-btn" data-g="${g.id}"><span class="name" dir="auto">${esc(label(g))}</span>
-            <span class="muted small">${S.students.filter((s) => s.grpId === g.id).length} students ›</span></button>`).join("");
+        $names.innerHTML = `<p class="muted small" style="margin:0">اختر مجموعتك:</p>` +
+          groups.map((g) => `<button class="name-btn group-btn" data-g="${g.id}"><span class="name"><bdi>${esc(label(g))}</bdi></span>
+            <span class="muted small">${S.students.filter((s) => s.grpId === g.id).length} طالب ‹</span></button>`).join("");
         $names.querySelectorAll(".group-btn").forEach((b) => b.addEventListener("click", () => { S.group = Number(b.dataset.g); draw(); }));
         return;
       }
@@ -271,14 +291,14 @@
       if (S.pickedId && !list.some((s) => s.id === S.pickedId)) resetPick();
       const cur = groups.find((g) => g.id === S.group);
       const head = !q && groups.length > 1
-        ? `<button class="back" id="chg" style="margin:0">‹ Group: <bdi>${esc(cur ? label(cur) : "")}</bdi> (change)</button>` : "";
+        ? `<button class="back" id="chg" style="margin:0">› المجموعة: <bdi>${esc(cur ? label(cur) : "")}</bdi> (تغيير)</button>` : "";
       $names.innerHTML = head + (list.length
         ? list.map((s) => `<button class="name-btn" role="listitem" data-id="${s.id}" ${s.taken ? "disabled" : ""} aria-pressed="${S.pickedId === s.id}">
-            <span class="name" dir="auto">${esc(s.name)}</span>
+            <span class="name"><bdi>${esc(s.name)}</bdi></span>
             ${s.code ? `<span class="muted small" dir="ltr">${esc(s.code)}</span>` : ""}
             ${q && groups.length > 1 ? `<span class="badge" dir="auto">${esc(s.grp)}</span>` : ""}
-            ${s.taken ? `<span class="badge">taken</span>` : ""}</button>`).join("")
-        : `<p class="muted">No matching names.</p>`);
+            ${s.taken ? `<span class="badge">محجوز</span>` : ""}</button>`).join("")
+        : `<p class="muted">لا توجد أسماء مطابقة.</p>`);
       const chg = document.getElementById("chg");
       if (chg) chg.onclick = () => { S.group = null; resetPick(); draw(); };
       $names.querySelectorAll(".name-btn").forEach((b) =>
@@ -295,7 +315,7 @@
     document.getElementById("join").onclick = async () => {
       const s = S.students.find((x) => x.id === S.pickedId);
       if (!s) return;
-      if (!confirm(`Join as “${s.name}”?\n\nThis name will be locked to this device.`)) return;
+      if (!confirm(`هل تريد الانضمام باسم «${s.name}»؟\n\nسيُقفل هذا الاسم على هذا الجهاز.`)) return;
       const btn = document.getElementById("join");
       btn.disabled = true;
       try {
@@ -303,7 +323,7 @@
         S.pin = "";
         poll.now();
       } catch (e) {
-        document.getElementById("err").textContent = e.message;
+        document.getElementById("err").textContent = errText(e);
         btn.disabled = false;
         if (e.code === "name_taken") {
           s.taken = true;
@@ -328,7 +348,7 @@
       route();
     } catch (e) {
       if (["submitted", "no_attempt", "paused", "waiting", "locked"].includes(e.code)) return poll.now();
-      toast(e.message);
+      toast(errText(e));
     }
   }
 
@@ -337,7 +357,7 @@
       try {
         await requestFs();
       } catch {
-        toast("Please allow fullscreen to start the exam.");
+        toast("يرجى السماح بوضع ملء الشاشة لبدء الاختبار.");
         return;
       }
     } else {
@@ -370,8 +390,8 @@
     $app.innerHTML = `
       <div class="exam-top">
         <div style="min-width:0"><div class="title" dir="auto">${esc(a.examTitle)}</div>
-        <div class="muted small"><bdi>${esc(a.name)}</bdi> · ${answered}/${qs.length} answered</div></div>
-        <div class="timer" id="timer" aria-label="Time left">--:--</div>
+        <div class="muted small"><bdi>${esc(a.name)}</bdi> · تمت الإجابة على ${answered}/${qs.length}</div></div>
+        <div class="timer" id="timer" aria-label="الوقت المتبقي">--:--</div>
       </div>
       <div class="progress"><div style="width:${(answered / qs.length) * 100}%"></div></div>
       ${S.showGrid ? gridHtml() : questionHtml(q)}
@@ -391,32 +411,31 @@
     const chosen = S.answers[q.id];
     const last = S.cur === S.questions.length - 1;
     const rtl = isRtl(q.text);
-    const label = (o, i) =>
-      q.type === "tf" ? (rtl ? (i === 0 ? "صح" : "خطأ") : o) : o;
-    const letter = (i) =>
-      q.type === "tf" ? (rtl ? (i === 0 ? "✓" : "✗") : i === 0 ? "T" : "F") : rtl ? AR_LETTERS[i] : LETTERS[i];
+    // The site is Arabic; a question written in English keeps a left-to-right card and A–F letters.
+    const label = (o, i) => (q.type === "tf" ? (i === 0 ? "صح" : "خطأ") : o);
+    const letter = (i) => (q.type === "tf" ? (i === 0 ? "✓" : "✗") : rtl ? AR_LETTERS[i] : LETTERS[i]);
     return `<section class="card" aria-labelledby="qt" dir="${rtl ? "rtl" : "ltr"}" lang="${rtl ? "ar" : "en"}">
-      <div class="qnum">${rtl ? `السؤال ${S.cur + 1} من ${S.questions.length}${q.type === "tf" ? " · صح / خطأ" : ""}` : `Question ${S.cur + 1} of ${S.questions.length}${q.type === "tf" ? " · True / False" : ""}`}</div>
+      <div class="qnum" dir="rtl">السؤال ${S.cur + 1} من ${S.questions.length}${q.type === "tf" ? " · صح / خطأ" : ""}</div>
       <div class="qtext" id="qt">${esc(q.text)}</div>
       <div class="options" role="radiogroup" aria-labelledby="qt">
         ${q.options.map((o, i) => `<button class="opt" role="radio" aria-checked="${chosen === i}" data-i="${i}">
           <span class="letter">${letter(i)}</span><span class="otext">${esc(label(o, i))}</span></button>`).join("")}
       </div></section>
       <div class="nav">
-        <button class="btn" id="prev" ${S.cur === 0 ? "disabled" : ""}>‹ Previous</button>
-        <button class="btn" id="grid">☰ All</button>
-        ${last ? `<button class="btn ok" id="submit">Submit</button>` : `<button class="btn primary" id="next">Next ›</button>`}
+        <button class="btn" id="prev" ${S.cur === 0 ? "disabled" : ""}>› السابق</button>
+        <button class="btn" id="grid">☰ الكل</button>
+        ${last ? `<button class="btn ok" id="submit">تسليم</button>` : `<button class="btn primary" id="next">التالي ‹</button>`}
       </div>`;
   }
 
   function gridHtml() {
     const unanswered = S.questions.filter((q) => S.answers[q.id] === undefined || S.answers[q.id] === null).length;
     return `<section class="card">
-      <h2>All questions</h2>
-      <div class="legend"><span>■ answered</span><span>□ not answered</span></div>
+      <h2>كل الأسئلة</h2>
+      <div class="legend"><span>■ تمت الإجابة</span><span>□ بدون إجابة</span></div>
       <div class="grid">${S.questions.map((q, i) => `<button data-j="${i}" class="${S.answers[q.id] !== undefined && S.answers[q.id] !== null ? "answered" : ""} ${i === S.cur ? "current" : ""}">${i + 1}</button>`).join("")}</div>
-      <p class="muted small">${unanswered ? `${unanswered} question(s) not answered yet.` : "All questions answered."}</p>
-      <div class="nav"><button class="btn" id="back-q">‹ Back to question</button><button class="btn ok" id="submit">Submit exam</button></div>
+      <p class="muted small">${unanswered ? `عدد الأسئلة بدون إجابة: ${unanswered}` : "تمت الإجابة على كل الأسئلة."}</p>
+      <div class="nav"><button class="btn" id="back-q">› العودة إلى السؤال</button><button class="btn ok" id="submit">تسليم الاختبار</button></div>
     </section>`;
   }
 
@@ -456,7 +475,7 @@
     const ids = Object.keys(p);
     if (!ids.length) return;
     saving = true;
-    setSave("Saving…");
+    setSave("جارٍ الحفظ…");
     try {
       for (const qid of ids) {
         const r = await api("POST", "/api/student/answer", { questionId: Number(qid), choice: p[qid] });
@@ -465,18 +484,18 @@
         if (cur[qid] === p[qid]) delete cur[qid];
         savePending(cur);
       }
-      setSave("All answers saved ✓");
+      setSave("تم حفظ كل الإجابات ✓");
       setNet(true);
     } catch (e) {
       if (e.status === 0) {
         setNet(false);
-        setSave("Not saved yet – waiting for connection…");
+        setSave("لم تُحفظ بعد – بانتظار الاتصال…");
       } else {
         setSave("");
         if (["submitted", "no_attempt", "locked", "paused", "waiting"].includes(e.code)) {
           if (e.code === "submitted" || e.code === "no_attempt") savePending({});
           poll.now();
-        } else toast(e.message);
+        } else toast(errText(e));
       }
     } finally {
       saving = false;
@@ -491,21 +510,21 @@
   async function submitExam() {
     const unanswered = S.questions.filter((q) => S.answers[q.id] === undefined || S.answers[q.id] === null).length;
     const msg = unanswered
-      ? `You have ${unanswered} unanswered question(s).\n\nSubmit anyway? You cannot change answers after submitting.`
-      : "Submit your exam? You cannot change answers after submitting.";
+      ? `لديك ${unanswered} سؤال بدون إجابة.\n\nهل تريد التسليم على أي حال؟ لا يمكن تغيير الإجابات بعد التسليم.`
+      : "هل تريد تسليم اختبارك؟ لا يمكن تغيير الإجابات بعد التسليم.";
     S.suppress = true; // confirm() blurs the window on some browsers
     const ok = confirm(msg);
     setTimeout(() => (S.suppress = false), 500);
     if (!ok) return;
     await flushPending();
-    if (Object.keys(loadPending()).length) return toast("Some answers are not saved yet. Check your connection and try again.");
+    if (Object.keys(loadPending()).length) return toast("بعض الإجابات لم تُحفظ بعد. تحقّق من الاتصال وحاول مرة أخرى.");
     try {
       await api("POST", "/api/student/submit");
       leaveExamMode();
       poll.now();
     } catch (e) {
       if (e.code === "submitted") return poll.now();
-      toast(e.message);
+      toast(errText(e));
     }
   }
 
@@ -520,7 +539,7 @@
     if (st === "answering" && ms <= 0 && !S.timeUpAt) {
       S.timeUpAt = Date.now();
       leaveExamMode();
-      showOverlay("⏰", "Time is up", "Submitting your exam…", null);
+      showOverlay("⏰", "انتهى الوقت", "جارٍ تسليم اختبارك…", null);
       flushPending().finally(() => setTimeout(() => poll.now(), 3500));
     }
   }
@@ -560,10 +579,10 @@
   }
 
   function showViolation(strikes) {
-    const left = strikes == null ? "" : ` Warning ${strikes} of ${S.maxStrikes}. After ${S.maxStrikes} warnings you will be locked out.`;
-    showOverlay("⚠️", "You left the exam", `This has been reported to the proctor.${left}`, fsSupported ? "Return to exam (fullscreen)" : "Return to exam", async () => {
+    const left = strikes == null ? "" : ` التحذير ${strikes} من ${S.maxStrikes}. بعد ${S.maxStrikes} تحذيرات يُقفل اختبارك.`;
+    showOverlay("⚠️", "لقد غادرت الاختبار", `تم إبلاغ المراقب بذلك.${left}`, fsSupported ? "العودة إلى الاختبار (ملء الشاشة)" : "العودة إلى الاختبار", async () => {
       if (fsSupported && !isFs()) {
-        try { await requestFs(); } catch { return toast("Fullscreen is required to continue."); }
+        try { await requestFs(); } catch { return toast("وضع ملء الشاشة مطلوب للمتابعة."); }
       }
       S.away = false;
       hideOverlay();
@@ -574,7 +593,7 @@
   function showLocked() {
     S.lockedOverlay = true;
     S.away = false;
-    showOverlay("🔒", "You are locked", "Too many warnings. Raise your hand and call the proctor. Your answers so far are saved.", null);
+    showOverlay("🔒", "تم قفل اختبارك", "تحذيرات كثيرة. ارفع يدك واطلب المراقب. إجاباتك حتى الآن محفوظة.", null);
   }
   function hideLockedIfAny() {
     if (S.lockedOverlay) {
@@ -613,7 +632,7 @@
       if (!monitoring) return;
       e.preventDefault();
       report(ev);
-      toast(`${ev[0].toUpperCase() + ev.slice(1)} is disabled during the exam.`);
+      toast(`${{ copy: "النسخ", cut: "القص", paste: "اللصق" }[ev]} غير مسموح أثناء الاختبار.`);
     });
   }
   document.addEventListener("contextmenu", (e) => {

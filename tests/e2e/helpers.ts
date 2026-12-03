@@ -73,16 +73,16 @@ export async function choose(page: Page, optionText: string) {
 
 /** Answer every question of a helper-created exam correctly, then submit. */
 export async function answerAllCorrectAndSubmit(page: Page) {
-  const total = await page.locator(".qnum").innerText().then((t) => Number(t.match(/of (\d+)/)![1]));
+  const total = await page.locator(".qnum").innerText().then((t) => Number(t.match(/من (\d+)/)![1]));
   for (let i = 0; i < total; i++) {
     const text = await page.locator(".qtext").innerText();
     if (text.includes("pick Correct")) await choose(page, "Correct");
-    else await choose(page, "True");
-    await expect(page.locator("#save")).toHaveText(/saved/);
+    else await choose(page, "صح");
+    await expect(page.locator("#save")).toHaveText(/تم حفظ/);
     if (i < total - 1) await page.click("#next");
   }
   await page.click("#submit");
-  await expect(page.getByText("Your exam has been submitted ✅")).toBeVisible();
+  await expect(page.getByText("تم تسليم اختبارك ✅")).toBeVisible();
 }
 
 /** Fake a tab switch (headless browsers have no real tabs to switch to). */
