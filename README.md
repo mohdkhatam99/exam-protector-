@@ -80,17 +80,18 @@ Both `.csv` (UTF-8) and `.xlsx` are accepted. Templates can be downloaded from t
 
 `student_id` is optional. Arabic headers (`الاسم`, `رقم الطالب`) also work. **Upload one list per group** (e.g. "Grade 10 - A", "Grade 10 - B"). When you create an exam you tick every list that sits it. Students then pick their group first, then their name.
 
-**Questions** (`public/templates/questions_template.csv`):
+**Questions** (`public/templates/questions_template.csv`): one row per question.
 
-| question | type | option_a | option_b | option_c | option_d | option_e | option_f | correct |
-|---|---|---|---|---|---|---|---|---|
-| What is the SI unit of force? | mcq | Newton | Joule | Watt | Pascal | | | A |
-| Light travels faster than sound. | tf | | | | | | | true |
-| ما هي عاصمة الأردن؟ | mcq | إربد | عمّان | الزرقاء | العقبة | | | B |
+| question | type | Answer | M1 | M2 | M3 | M4 |
+|---|---|---|---|---|---|---|
+| ما هي عاصمة الأردن؟ | M | M2 | إربد | عمّان | الزرقاء | العقبة |
+| الماء يغلي عند 100 درجة مئوية عند مستوى سطح البحر. | T/F | True | | | | |
+| من صفات المؤمن: | M | M4 | الصدق | الأمانة | حسن الخلق | كل ما ذكر صحيح |
 
-- `type`: `mcq` (2–6 options, one correct) or `tf`. Arabic `اختيار متعدد` / `صح أو خطأ` also work.
-- `correct`: a letter `A`–`F` (or `أ ب ج د هـ و`), or the option text. For `tf`: `true`/`false` (or `صح`/`خطأ`).
-- Arabic headers work too: `نص السؤال`, `النوع`, `الخيار أ`…, `الإجابة الصحيحة`.
+- `type`: `M` = multiple choice (2–6 options in `M1`…`M6`), `T/F` = true/false (leave M columns empty).
+- `Answer`: for `M`, the column of the correct option (`M1`…`M6`). For `T/F`: `True` or `False` (`صح`/`خطأ` also work).
+- **Option order:** options are shuffled per student, except when an option refers to the others (“كل ما ذكر صحيح”, “جميع ما ذكر”, “1 و 2 صحيحتان”, “أ و ب”, “all of the above”). Those questions keep the order you wrote.
+- The older format also still works: `option_a`…`option_f` + `correct` (A–F / أ–و), types `mcq`/`tf`, and Arabic headers.
 - Import can **replace** the current questions or **append** to them. Click **Save questions** afterwards.
 
 ### Question bank (random questions per student)
@@ -182,5 +183,6 @@ The end-to-end tests cover:
 - the "No exam available" screen updating without a refresh
 - PIN rate limiting
 - Arabic CSV import of questions and student lists; the RTL exam screen
+- importing the M1–M4 question format, and options like “كل ما ذكر” / “1 و 2” keeping their order
 - exams linked to some lists only
 - question bank: each student gets their own random N questions, marked out of N

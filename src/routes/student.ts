@@ -4,7 +4,7 @@ import {
 } from "../lib/util";
 import {
   ExamRow, AttemptRow, getExam, attemptRemaining, baseRemaining, finalizeAttempt, logEvent,
-  GRACE_MS, MAX_STRIKES, violationMessage, VIOLATION_TEXT, IN_EXAM_LISTS, perStudent,
+  GRACE_MS, MAX_STRIKES, violationMessage, VIOLATION_TEXT, IN_EXAM_LISTS, perStudent, keepOptionOrder,
 } from "../lib/exam";
 
 const DEVICE_COOKIE = "ep_dev";
@@ -193,8 +193,10 @@ async function join(ctx: Ctx) {
   const chosen = new Set(qOrder);
   const optOrders: Record<number, number[]> = {};
   for (const q of qs.filter((x) => chosen.has(x.id))) {
-    const idx = (JSON.parse(q.options) as string[]).map((_, i) => i);
-    optOrders[q.id] = q.type === "tf" ? idx : shuffle(idx); // keep True/False in natural order
+    const opts = JSON.parse(q.options) as string[];
+    const idx = opts.map((_, i) => i);
+    // Keep True/False, and options like "كل ما ذكر صحيح" or "1 و 2", in their written order.
+    optOrders[q.id] = q.type === "tf" || keepOptionOrder(opts) ? idx : shuffle(idx);
   }
 
   try {

@@ -102,6 +102,23 @@ export function perStudent(e: Pick<ExamRow, "question_count">, bankSize: number)
   return e.question_count ? Math.min(e.question_count, bankSize) : bankSize;
 }
 
+/**
+ * True when an option refers to other options by position or as a group
+ * ("كل ما ذكر صحيح", "1 و 2 صحيحتان", "أ و ب", "all of the above"…).
+ * Shuffling such a question would break its meaning, so its options keep their order.
+ */
+const OPTION_REFERENCE = [
+  /(كل|جميع)\s*(ما|م)\s*(ذكر|سبق|تقدم)/,
+  /(كلاهما|كلتاهما|لا\s*شيء\s*مما|ليس\s*مما|لا\s*شي\s*مما|ما\s*سبق)/,
+  /(^|[^\d٠-٩])[1-9١-٩]\s*(و|،|,|&|-|and)\s*[1-9١-٩]($|[^\d٠-٩])/i,
+  /(^|\s)[أابجد]\s*و\s*[أابجد](\s|$|[.،])/,
+  /\b(all|none|both)\s+(of\s+)?(the\s+)?(above|these|answers)\b/i,
+  /^\s*both\b|\b[a-d]\s*(and|&)\s*[a-d]\b/i,
+];
+export function keepOptionOrder(options: string[]): boolean {
+  return options.some((o) => OPTION_REFERENCE.some((re) => re.test(o)));
+}
+
 /** Submit (grade + close) an attempt. Idempotent: does nothing if already submitted. */
 export async function finalizeAttempt(
   db: D1Database,

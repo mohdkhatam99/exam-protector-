@@ -456,3 +456,46 @@ test("question bank: each student gets their own random N questions, marked out 
   expect(ali.answers.filter((a: string) => a === "B")).toHaveLength(3);
   await control(admin, ex.id, "end");
 });
+
+test("import questions in the M1–M4 format; options that refer to others keep their order", async ({ browser }) => {
+  const { ctx: admin, page: ap } = await adminLogin(browser);
+  const ex = await createExam(admin, "أخلاق", { questions: [] });
+  await ap.goto(`/admin/#/exam/${ex.id}`);
+  const csv = [
+    "question,type,Answer,M1,M2,M3,M4",
+    "إذا تعذر على الإنسان الحديث بما هو خير فعليه أن ....,M,M1,الصمت,الإصرار على الكلام,المشاركة في الغيبة,إزعاج الآخرين",
+    "قدوتنا الصالحة هم ..,M,M4,النبي محمد (ص).,الأئمة الطاهرين (ع).,أصحاب النبي (ص) الذين اقتدوا به.,جميع ما ذكر صحيح.",
+    "إذا قمت بمعروف,M,M3,انجز عملك ولا تنتظر الشكر من أحد,اجعل عملك خالصا لله,1 و 2 صحيحتان,1 و 2 خاطئتان",
+    "النظافة الشخصية من الأمور التي اهتم بها الإسلام,T/F,True,,,,",
+    "الصدق يقود صاحبه إلى النار,T/F,False,,,,",
+  ].join("\n");
+  await ap.setInputFiles("#imp", { name: "akhlaq.csv", mimeType: "text/csv", buffer: Buffer.from("\uFEFF" + csv) });
+  await expect(ap.locator(".q-edit")).toHaveCount(5);
+  for (const [i, c] of [[0, 0], [1, 3], [2, 2], [3, 0], [4, 1]] as const)
+    await expect(ap.locator(".q-edit").nth(i).locator(`[data-correct='${c}']`)).toBeChecked();
+  await ap.click("#saveq");
+  await expect(ap.locator(".toast")).toHaveText("Questions saved");
+
+  await control(admin, ex.id, "start");
+  const st = await newStudent(browser);
+  await joinAs(st, "أخلاق", ex.pin, "Omar Yousef");
+  await startAnswering(st);
+  const correct: Record<string, string> = {
+    "فعليه أن": "الصمت", "قدوتنا": "جميع ما ذكر صحيح.", "بمعروف": "1 و 2 صحيحتان", "النظافة": "صح", "الصدق": "خطأ",
+  };
+  for (let i = 0; i < 5; i++) {
+    const t = await st.locator(".qtext").innerText();
+    const opts = await st.locator(".opt .otext, .opt").allInnerTexts();
+    if (t.includes("قدوتنا")) expect(opts.join("|")).toMatch(/النبي محمد[\s\S]*الأئمة[\s\S]*أصحاب[\s\S]*جميع ما ذكر/);
+    if (t.includes("بمعروف")) expect(opts.join("|")).toMatch(/انجز[\s\S]*اجعل[\s\S]*صحيحتان[\s\S]*خاطئتان/);
+    const key = Object.keys(correct).find((k) => t.includes(k))!;
+    await st.locator(".opt", { hasText: correct[key] }).first().click();
+    await expect(st.locator("#save")).toHaveText(/تم حفظ/);
+    if (i < 4) await st.click("#next");
+  }
+  await st.click("#submit");
+  await expect(st.getByText("تم تسليم اختبارك ✅")).toBeVisible();
+  const r = await (await admin.request.get(`/api/admin/exams/${ex.id}/results`)).json();
+  expect(r.rows.find((x: any) => x.name === "Omar Yousef").score).toBe(5);
+  await control(admin, ex.id, "end");
+});

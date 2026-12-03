@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { examElapsed, baseRemaining, attemptRemaining, violationMessage, type ExamRow } from "../../src/lib/exam";
+import { examElapsed, baseRemaining, attemptRemaining, violationMessage, keepOptionOrder, type ExamRow } from "../../src/lib/exam";
 import { shortName, ordinal, shuffle, randomPin, hashPassword, verifyPassword } from "../../src/lib/util";
 import { validateQuestions } from "../../src/routes/admin";
 
@@ -68,5 +68,16 @@ describe("question validation", () => {
     expect(() => validateQuestions([{ type: "mcq", text: "Q", options: ["a", "b"], correct: 5 }])).toThrow();
     expect(() => validateQuestions([{ type: "essay", text: "Q", options: [], correct: 0 }])).toThrow();
     expect(() => validateQuestions([{ type: "mcq", text: "", options: ["a", "b"], correct: 0 }])).toThrow();
+  });
+});
+
+describe("keepOptionOrder", () => {
+  it("keeps options that refer to other options", () => {
+    for (const o of ["كل ما ذكر صحيح.", "جميع ما ذكر صحيح.", "كل ما ذكر غير صحيح", "1 و 2 صحيحتان", "1 و 2 خاطئتان", "أ و ب", "لا شيء مما سبق", "All of the above", "none of the above", "Both"])
+      expect(keepOptionOrder(["x", "y", o]), o).toBe(true);
+  });
+  it("shuffles ordinary options", () => {
+    expect(keepOptionOrder(["الصمت", "الإصرار على الكلام", "المشاركة في الغيبة", "إزعاج الآخرين"])).toBe(false);
+    expect(keepOptionOrder(["التصدق بالمال", "التصدق بالقول المعروف", "100 درجة", "Newton"])).toBe(false);
   });
 });

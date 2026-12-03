@@ -254,6 +254,7 @@
               <a class="btn sm" href="/templates/questions_template.csv" download>⬇ CSV template</a>
               <button class="btn sm" id="xtpl">⬇ Excel template</button>
             </div>
+            <p class="muted small" style="margin:-4px 0 12px">Columns: <b>question</b>, <b>type</b> (M or T/F), <b>Answer</b> (M1–M6, or True/False), <b>M1</b>…<b>M6</b>. Options such as “كل ما ذكر صحيح” or “1 و 2 صحيحتان” are never shuffled.</p>
             <div id="qs"></div>
             <div class="row" style="position:sticky;bottom:0;background:var(--surface);padding-top:10px">
               <span class="muted small" id="dirty"></span><span class="spacer"></span>
@@ -450,10 +451,11 @@
 
   // ---------- import helpers ----------
   const QUESTION_TEMPLATE = [
-    ["question", "type", "option_a", "option_b", "option_c", "option_d", "option_e", "option_f", "correct"],
-    ["What is the SI unit of force?", "mcq", "Newton", "Joule", "Watt", "Pascal", "", "", "A"],
-    ["Light travels faster than sound.", "tf", "", "", "", "", "", "", "true"],
-    ["ما هي عاصمة الأردن؟", "mcq", "إربد", "عمّان", "الزرقاء", "", "", "", "B"],
+    ["question", "type", "Answer", "M1", "M2", "M3", "M4"],
+    ["ما هي عاصمة الأردن؟", "M", "M2", "إربد", "عمّان", "الزرقاء", "العقبة"],
+    ["الماء يغلي عند 100 درجة مئوية عند مستوى سطح البحر.", "T/F", "True", "", "", "", ""],
+    ["من صفات المؤمن:", "M", "M4", "الصدق", "الأمانة", "حسن الخلق", "كل ما ذكر صحيح"],
+    ["What is the SI unit of force?", "M", "M1", "Newton", "Joule", "Watt", "Pascal"],
   ];
 
   async function readSheet(file) {
@@ -479,7 +481,7 @@
     let col = {
       q: find("question", "questiontext", "text", "السؤال", "نصالسؤال"),
       type: find("type", "questiontype", "النوع"),
-      opts: ["a", "b", "c", "d", "e", "f"].map((l, i) => find(`option${l}`, l, `choice${l}`, `opt${l}`, `الخيار${"أبجدهو"[i]}`, `خيار${"أبجدهو"[i]}`, `الخيار${i + 1}`)),
+      opts: ["a", "b", "c", "d", "e", "f"].map((l, i) => find(`option${l}`, l, `choice${l}`, `opt${l}`, `m${i + 1}`, `option${i + 1}`, `choice${i + 1}`, `الخيار${"أبجدهو"[i]}`, `خيار${"أبجدهو"[i]}`, `الخيار${i + 1}`)),
       correct: find("correct", "correctanswer", "answer", "الاجابة", "الإجابة", "الإجابةالصحيحة", "الاجابةالصحيحة"),
     };
     let body = rows.slice(1);
@@ -494,9 +496,11 @@
       const text = r[col.q] || "";
       if (!text) return;
       const rawType = norm(col.type >= 0 ? r[col.type] || "" : "");
-      const opts = col.opts.map((c) => (c >= 0 ? r[c] || "" : "")).filter(Boolean);
+      const cells = col.opts.map((c) => (c >= 0 ? r[c] || "" : ""));
+      while (cells.length && !cells[cells.length - 1]) cells.pop();
+      const opts = cells;
       let type = ["tf", "truefalse", "boolean", "صحخطأ", "صحأوخطأ", "صحيحخطأ", "صوابخطأ"].includes(rawType) ? "tf"
-        : ["mcq", "mc", "multiplechoice", "multiple", "choice", "اختيارمتعدد", "اختيارمنمتعدد", "اختيار"].includes(rawType) ? "mcq"
+        : ["mcq", "m", "mc", "multiplechoice", "multiple", "choice", "اختيارمتعدد", "اختيارمنمتعدد", "اختيار"].includes(rawType) ? "mcq"
         : !rawType ? (opts.length ? "mcq" : "tf") : null;
       if (!type) throw new Error(`Row ${line}: unknown type “${r[col.type]}” (use mcq or tf)`);
       const c = (r[col.correct] || "").trim();
@@ -510,13 +514,15 @@
         return;
       }
       if (opts.length < 2 || opts.length > 6) throw new Error(`Row ${line}: multiple choice needs 2–6 options`);
+      if (opts.some((o) => !o)) throw new Error(`Row ${line}: an option column is empty between other options`);
       const AR = ["أ", "ب", "ج", "د", "ه", "و"];
       const arIdx = AR.indexOf(c.replace(/^[اإآ]$/, "أ").replace(/^هـ$/, "ه"));
       if (/^[a-f]$/i.test(c)) correct = LETTERS.indexOf(c.toUpperCase());
       else if (arIdx >= 0) correct = arIdx;
       else if (/^[1-6]$/.test(c)) correct = Number(c) - 1;
+      else if (/^(m|option|choice)\s*[1-6]$/i.test(c)) correct = Number(c.slice(-1)) - 1; // "M4" = 4th option
       else correct = opts.findIndex((o) => o.toLowerCase() === c.toLowerCase());
-      if (correct < 0 || correct >= opts.length) throw new Error(`Row ${line}: correct answer “${c}” does not match an option (use A–F or أ–و)`);
+      if (correct < 0 || correct >= opts.length) throw new Error(`Row ${line}: correct answer “${c}” does not match an option (use M1–M6, A–F or أ–و)`);
       out.push({ type, text, options: opts, correct });
     });
     return out;

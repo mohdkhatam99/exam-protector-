@@ -1,6 +1,5 @@
-﻿question,type,option_a,option_b,option_c,option_d,option_e,option_f,correct
-What is the SI unit of force?,mcq,Newton,Joule,Watt,Pascal,,,A
-Light travels faster than sound.,tf,,,,,,,true
-Which planet is known as the Red Planet?,mcq,Venus,Mars,Jupiter,,,,B
-ما هي عاصمة الأردن؟,mcq,إربد,عمّان,الزرقاء,العقبة,,,B
-الماء يغلي عند 100 درجة مئوية عند مستوى سطح البحر.,tf,,,,,,,صح
+﻿question,type,Answer,M1,M2,M3,M4
+ما هي عاصمة الأردن؟,M,M2,إربد,عمّان,الزرقاء,العقبة
+الماء يغلي عند 100 درجة مئوية عند مستوى سطح البحر.,T/F,True,,,,
+من صفات المؤمن:,M,M4,الصدق,الأمانة,حسن الخلق,كل ما ذكر صحيح
+What is the SI unit of force?,M,M1,Newton,Joule,Watt,Pascal
