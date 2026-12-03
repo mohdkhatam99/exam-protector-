@@ -181,6 +181,7 @@
           S.pin = $pin.value;
           S.students = r.students;
           S.pickedId = null;
+          S.group = null;
           go("names");
         } catch (e) {
           err.textContent = e.message;
@@ -249,15 +250,30 @@
       <p class="error" id="err"></p>
       <button class="btn primary block" id="join" disabled>This is me – join</button></div>`;
     const $names = document.getElementById("names");
+    const groups = [...new Set(S.students.map((s) => s.grp))];
+    if (groups.length === 1) S.group = groups[0];
     const draw = () => {
       const q = document.getElementById("q").value.trim().toLowerCase();
-      const list = S.students.filter((s) => !q || s.name.toLowerCase().includes(q) || (s.code || "").toLowerCase().includes(q));
-      $names.innerHTML = list.length
+      // Several groups (lists) on this exam: pick your group first, unless searching.
+      if (!q && !S.group) {
+        $names.innerHTML = `<p class="muted small" style="margin:0">Choose your group:</p>` +
+          groups.map((g) => `<button class="name-btn group-btn" data-g="${esc(g)}"><span class="name" dir="auto">${esc(g)}</span>
+            <span class="muted small">${S.students.filter((s) => s.grp === g).length} students ›</span></button>`).join("");
+        $names.querySelectorAll(".group-btn").forEach((b) => b.addEventListener("click", () => { S.group = b.dataset.g; draw(); }));
+        return;
+      }
+      const list = S.students.filter((s) => (q ? s.name.toLowerCase().includes(q) || (s.code || "").toLowerCase().includes(q) : s.grp === S.group));
+      const head = !q && groups.length > 1
+        ? `<button class="back" id="chg" style="margin:0">‹ Group: <bdi>${esc(S.group)}</bdi> (change)</button>` : "";
+      $names.innerHTML = head + (list.length
         ? list.map((s) => `<button class="name-btn" role="listitem" data-id="${s.id}" ${s.taken ? "disabled" : ""} aria-pressed="${S.pickedId === s.id}">
             <span class="name" dir="auto">${esc(s.name)}</span>
             ${s.code ? `<span class="muted small" dir="ltr">${esc(s.code)}</span>` : ""}
+            ${q && groups.length > 1 ? `<span class="badge" dir="auto">${esc(s.grp)}</span>` : ""}
             ${s.taken ? `<span class="badge">taken</span>` : ""}</button>`).join("")
-        : `<p class="muted">No matching names.</p>`;
+        : `<p class="muted">No matching names.</p>`);
+      const chg = document.getElementById("chg");
+      if (chg) chg.onclick = () => { S.group = null; S.pickedId = null; document.getElementById("join").disabled = true; draw(); };
       $names.querySelectorAll(".name-btn").forEach((b) =>
         b.addEventListener("click", () => {
           S.pickedId = Number(b.dataset.id);

@@ -1,0 +1,174 @@
+# Exam Protector
+
+Multiple-choice exams inside a physical exam hall. Students use their own phones or laptops, a proctor is in the hall, and a scoreboard monitor stands outside.
+
+Built on **Cloudflare Workers + D1** with a plain HTML/CSS/JS frontend.
+
+| URL | Who | What |
+|---|---|---|
+| `/` | Students | Pick exam → PIN → group → name → waiting room → exam |
+| `/admin` | Proctor / admin | Exams, questions, student lists, live monitor, results, scoreboard control |
+| `/board` | Monitor outside the hall | Live "Name – mark" list of submitted students |
+
+Arabic is supported throughout: names, questions and options can be in Arabic. An Arabic question is shown right-to-left, with option letters أ ب ج د and True/False shown as صح / خطأ.
+
+---
+
+## 1. Local setup
+
+You need Node.js 20+.
+
+```bash
+npm install
+cp .dev.vars.example .dev.vars      # sets ADMIN_PASSWORD for local dev (demo: admin)
+npm run db:reset                    # create local D1 database + demo data
+npm run dev                         # http://localhost:8787
+```
+
+- Student site: http://localhost:8787/
+- Admin: http://localhost:8787/admin (username `admin`, password `admin`)
+- Scoreboard: http://localhost:8787/board
+
+### Demo data (`scripts/seed.sql`)
+- Two student lists: **Grade 10 - A** and **Grade 10 - B** (Latin and Arabic names)
+- **Physics**: PIN `111111`, 20 min, 8 questions, linked to both lists
+- **Math**: PIN `222222`, 15 min, 6 questions, linked to both lists
+- Scoreboard screen **Screen A**, split view of both exams
+
+## 2. Deploy to Cloudflare
+
+```bash
+npx wrangler login
+npx wrangler d1 create exam-protector
+```
+Copy the `database_id` it prints into `wrangler.jsonc`. Then:
+
+```bash
+npm run db:migrate:remote           # create tables
+npm run db:seed:remote              # optional: demo data
+npx wrangler secret put ADMIN_PASSWORD
+npm run deploy
+```
+
+The app is then live at `https://exam-protector.<your-subdomain>.workers.dev`.
+
+**Using your own domain:** in the Cloudflare dashboard go to Workers & Pages → exam-protector → Settings → Domains & Routes → Add → Custom domain, for example `exam.yourschool.com`. The domain must be on Cloudflare DNS.
+
+## 3. Admin password
+
+- The admin account is created **on the first login**, from `ADMIN_USERNAME` (in `wrangler.jsonc` → `vars`, default `admin`) and the `ADMIN_PASSWORD` secret.
+- After that the password lives (hashed, PBKDF2-SHA256) in the database. Change it from **Admin → Settings**. Changing it signs out other sessions.
+- The demo password `admin` is for testing only. Change it before a real exam.
+- Forgot the password? Delete the admin row, then log in with the secret again:
+  ```bash
+  npx wrangler d1 execute exam-protector --remote --command "DELETE FROM admins"
+  npx wrangler secret put ADMIN_PASSWORD
+  ```
+
+## 4. CSV / Excel templates
+
+Both `.csv` (UTF-8) and `.xlsx` are accepted. Templates can be downloaded from the admin pages.
+
+**Student list** (`public/templates/students_template.csv`):
+
+| name | student_id |
+|---|---|
+| Ali Hassan | 2024001 |
+| محمد خالد | 2024003 |
+
+`student_id` is optional. Arabic headers (`الاسم`, `رقم الطالب`) also work. **Upload one list per group** (e.g. "Grade 10 - A", "Grade 10 - B"). When you create an exam you tick every list that sits it. Students then pick their group first, then their name.
+
+**Questions** (`public/templates/questions_template.csv`):
+
+| question | type | option_a | option_b | option_c | option_d | option_e | option_f | correct |
+|---|---|---|---|---|---|---|---|---|
+| What is the SI unit of force? | mcq | Newton | Joule | Watt | Pascal | | | A |
+| Light travels faster than sound. | tf | | | | | | | true |
+| ما هي عاصمة الأردن؟ | mcq | إربد | عمّان | الزرقاء | العقبة | | | B |
+
+- `type`: `mcq` (2–6 options, one correct) or `tf`. Arabic `اختيار متعدد` / `صح أو خطأ` also work.
+- `correct`: a letter `A`–`F` (or `أ ب ج د هـ و`), or the option text. For `tf`: `true`/`false` (or `صح`/`خطأ`).
+- Arabic headers work too: `نص السؤال`, `النوع`, `الخيار أ`…, `الإجابة الصحيحة`.
+- Import can **replace** the current questions or **append** to them. Click **Save questions** afterwards.
+
+## 5. Typical setup: 6 grades × 3 exam days
+
+1. Upload one student list per group of each grade.
+2. Create the 18 exams in advance (e.g. "Grade 10 – Physics – Day 1"), each linked to all the group lists of its grade.
+3. On each exam day, switch **on** only that day's exams (the "Visible to students" switch). Everything else stays hidden from students.
+4. Each exam has its own PIN, name locks, timer and results. A student who sat an exam on Day 1 can join the next exam on Day 2.
+5. The scoreboard split view fits up to 4 exams. For 6 grades, use two screens or the "rotate" layout.
+
+## 6. Exam-day checklist (proctor)
+
+**The day before**
+- [ ] All of the day's exams have their questions and the correct student lists ticked.
+- [ ] The Wi-Fi in the hall works and reaches the site from a phone.
+- [ ] Monitor(s) outside: open `/board` in a browser, register "Screen A", press **fullscreen**.
+- [ ] Admin → Scoreboard: choose what each screen shows (or "Blank – Results coming soon").
+
+**Before students arrive**
+- [ ] Admin → Exams: switch **on** only today's exams. Check PINs (regenerate if a PIN leaked).
+- [ ] Open **Overview** on the proctor laptop.
+
+**Students entering**
+- [ ] Students open the site, tap their exam, enter the PIN you write on the board, pick group → name.
+- [ ] Watch the **Live monitor**: "joined" should match the students in the room. A wrong name taken? Use **Reset** on that student.
+- [ ] Remind students: phones on charge, do not switch apps, and the exam goes fullscreen.
+
+**Start**
+- [ ] Press **Start** (or **Start all** on Overview). Students press "Enter fullscreen & start".
+- [ ] Watch the alert feed. A student is locked after 3 tab or app switches. Check on them, then **Unlock** if appropriate.
+- [ ] Need more time for one student (late, technical issue)? Use **+ Time**.
+- [ ] Emergency (fire alarm, power cut)? Press **Pause**, which stops every clock. Press **Resume** after.
+
+**End**
+- [ ] Exams auto-submit when time runs out. Press **End** to finish early for everyone.
+- [ ] **Results → Excel** to download marks, per-question answers and the answer key.
+- [ ] Switch the exam **off** so it disappears from the student site.
+
+## 7. How it works
+
+- **Timer** is server-side. Every request checks the time left, so changing the phone clock does nothing. Late answers are rejected; expired attempts are auto-graded and submitted.
+- **Correct answers never reach the browser.** Grading happens only on the server. Question order and option order are shuffled per student.
+- **Name lock**: a database unique key (exam + student). Each device gets an HttpOnly cookie, and a device can be in only one active exam. Only the admin can free a name (**Reset**).
+- **Autosave**: every answer is saved immediately. If the connection drops, unsent answers are kept on the phone and sent when it returns. Rejoining on the same device resumes the attempt.
+- **Anti-cheating (browser level)**: fullscreen is required. Leaving fullscreen or switching tab or app triggers a warning overlay and an alert to the admin, and the 3rd time locks the student. Copy, paste, cut, right-click and common shortcuts are blocked and logged.
+  - iPhone Safari cannot do fullscreen for web pages. On iPhones, tab and app switches are still detected.
+  - Browser protections are deterrents. They cannot stop a second device, so the proctor in the room remains the main control.
+- **PIN brute force**: 5 wrong PINs per device per 5 min, and 150 per IP (a whole hall usually shares one IP).
+- **Live updates** use polling: students every 3–8 s, admin and board every 2.5–3 s.
+
+### Cloudflare free plan limits
+The Workers free plan allows 100,000 requests/day. A rough estimate is **students × exam minutes × 8** requests. For example, 150 students × 60 min ≈ 72,000. Several large grades on the same day can exceed this, so for real exam days use **Workers Paid ($5/month)**. No code changes are needed.
+
+## 8. Project layout
+
+```
+migrations/          D1 schema (0001_init, 0002_exam_lists)
+scripts/seed.sql     demo data
+src/index.ts         router (static assets + /api/*)
+src/lib/             util (crypto, cookies, rate limit), exam (timer, grading, sweeping)
+src/routes/          student.ts, admin.ts, board.ts
+public/              student site (index.html, student.js), admin/, board/, templates/, vendor/xlsx
+tests/unit/          vitest: timer, helpers, validation
+tests/e2e/           Playwright: full flows
+```
+
+## 9. Tests
+
+```bash
+npm run typecheck
+npm test              # unit tests
+npm run test:e2e      # end-to-end (starts its own wrangler dev on :8788 with a fresh DB)
+```
+
+The end-to-end tests cover:
+- create exam → enable → join with PIN → pick group and name → answer → refresh mid-exam → submit → name and mark appear on the board
+- two exams at once; wrong PIN; another exam's PIN; name already taken; one device in one exam only
+- tab-switch alert → 3 violations → lock → unlock → reset
+- auto-submit on timeout and rejection of late answers
+- the "No exam available" screen updating without a refresh
+- PIN rate limiting
+- Arabic CSV import of questions and student lists; the RTL exam screen
+- exams linked to some lists only

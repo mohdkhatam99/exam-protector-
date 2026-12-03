@@ -16,10 +16,10 @@ export async function adminLogin(browser: Browser): Promise<{ ctx: BrowserContex
 export async function createExam(
   ctx: BrowserContext,
   title: string,
-  opts: { durationMin?: number; listId?: number; questions?: any[] } = {}
+  opts: { durationMin?: number; listIds?: number[]; questions?: any[] } = {}
 ): Promise<{ id: number; pin: string }> {
   const r = await ctx.request.post("/api/admin/exams", {
-    data: { title, durationMin: opts.durationMin ?? 10, listId: opts.listId ?? 9001 },
+    data: { title, durationMin: opts.durationMin ?? 10, listIds: opts.listIds ?? [9001, 9002] },
   });
   expect(r.ok()).toBeTruthy();
   const { id } = await r.json();
@@ -52,8 +52,10 @@ export async function enterPin(page: Page, examTitle: string, pin: string) {
   await page.click("#go");
 }
 
+/** Join by searching for the name (works with or without groups). */
 export async function joinAs(page: Page, examTitle: string, pin: string, name: string) {
   await enterPin(page, examTitle, pin);
+  await page.fill("#q", name);
   await page.locator(".name-btn", { hasText: name }).click();
   await page.click("#join");
 }

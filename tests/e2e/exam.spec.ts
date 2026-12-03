@@ -12,7 +12,8 @@ test("full flow: create exam in UI → enable → join with PIN → answer → s
   await ap.click("#new");
   await ap.fill("#dlg #t", "Chemistry");
   await ap.fill("#dlg #d", "10");
-  await ap.selectOption("#dlg #l", { label: "Demo class 10-A (10)" });
+  await ap.locator("#dlg .list-checks label", { hasText: "Grade 10 - A" }).locator("input").check();
+  await ap.locator("#dlg .list-checks label", { hasText: "Grade 10 - B" }).locator("input").check();
   await ap.click("#dlg button.primary");
   await expect(ap.locator("h1", { hasText: "Chemistry" })).toBeVisible();
   const examId = Number(ap.url().split("/").pop());
@@ -54,7 +55,13 @@ test("full flow: create exam in UI → enable → join with PIN → answer → s
   // Student joins.
   const st = await newStudent(browser);
   await expect(st.locator(".exam-card", { hasText: "Chemistry" })).toBeVisible({ timeout: 10_000 });
-  await joinAs(st, "Chemistry", pin, "Sara Ahmed");
+  // Two lists linked → student picks the group first, then the name.
+  await enterPin(st, "Chemistry", pin);
+  await expect(st.locator(".group-btn")).toHaveCount(2);
+  await st.locator(".group-btn", { hasText: "Grade 10 - A" }).click();
+  await expect(st.locator(".name-btn", { hasText: "Hana Khalil" })).toHaveCount(0); // group B student not shown
+  await st.locator(".name-btn", { hasText: "Sara Ahmed" }).click();
+  await st.click("#join");
   await expect(st.getByText("You're in the waiting room")).toBeVisible();
 
   // Admin presses Start → student is let in.
@@ -90,6 +97,7 @@ test("full flow: create exam in UI → enable → join with PIN → answer → s
   // Results page lists the mark.
   await ap.goto(`/admin/#/results/${examId}`);
   await expect(ap.locator("tr", { hasText: "Sara Ahmed" })).toContainText("2/2");
+  await expect(ap.locator("tr", { hasText: "Sara Ahmed" })).toContainText("Grade 10 - A");
 });
 
 test("two exams at once, wrong PIN, PIN of another exam, name taken, one device one exam", async ({ browser }) => {
@@ -107,6 +115,7 @@ test("two exams at once, wrong PIN, PIN of another exam, name taken, one device 
   await expect(a.locator("#err")).toHaveText("Wrong PIN for this exam");
   await a.fill("#pin", bio.pin);
   await a.click("#go");
+  await a.fill("#q", "Omar");
   await a.locator(".name-btn", { hasText: "Omar Yousef" }).click();
   await a.click("#join");
   await expect(a.getByText("You're in the waiting room")).toBeVisible();
@@ -114,6 +123,7 @@ test("two exams at once, wrong PIN, PIN of another exam, name taken, one device 
   // Second device: same name in the same exam is taken.
   const b = await newStudent(browser);
   await enterPin(b, "Biology", bio.pin);
+  await b.locator(".group-btn", { hasText: "Grade 10 - A" }).click();
   await expect(b.locator(".name-btn", { hasText: "Omar Yousef" })).toBeDisabled();
   // Race: the API refuses even if the UI is stale.
   const omar = (await (await b.request.post("/api/student/verify", { data: { examId: bio.id, pin: bio.pin } })).json())
@@ -263,6 +273,7 @@ test("empty state updates without refresh when an exam is enabled", async ({ bro
 
 test("PIN attempts are rate limited per device", async ({ browser }) => {
   const st = await newStudent(browser);
+  await st.request.get("/api/student/state"); // make sure this device has its cookie
   let last = 0;
   for (let i = 0; i < 6; i++) {
     last = (await st.request.post("/api/student/verify", { data: { examId: 9001, pin: "999999" } })).status();
@@ -307,7 +318,7 @@ test("import Arabic questions and a student list from CSV", async ({ browser }) 
   await expect(st.locator("section.card")).toHaveAttribute("dir", "rtl");
   for (let i = 0; i < 2; i++) {
     const t = await st.locator(".qtext").innerText();
-    if (t.includes("الشمس")) await choose(st, "صح");
+    if (t.includes("نجم")) await choose(st, "صح");
     else await choose(st, "المشتري");
     await expect(st.locator("#save")).toHaveText(/saved/);
     if (i === 0) await st.click("#next");
@@ -317,4 +328,27 @@ test("import Arabic questions and a student list from CSV", async ({ browser }) 
   const r = await (await admin.request.get(`/api/admin/exams/${ex.id}/results`)).json();
   expect(r.rows.find((x: any) => x.name === "Sara Ahmed").score).toBe(2);
   await control(admin, ex.id, "end");
+});
+
+test("exam linked to some lists only: other groups' students cannot join", async ({ browser }) => {
+  const { ctx: admin } = await adminLogin(browser);
+  const ex = await createExam(admin, "Group A only", { listIds: [9001] });
+  const st = await newStudent(browser);
+  const v = await (await st.request.post("/api/student/verify", { data: { examId: ex.id, pin: ex.pin } })).json();
+  expect(v.students.every((s: any) => s.grp === "Grade 10 - A")).toBe(true);
+  // a Grade 10 - B student id is refused even if sent directly
+  const all = await (await st.request.post("/api/student/verify", { data: { examId: 9001, pin: "111111" } })).json();
+  const bStudent = all.students.find((s: any) => s.grp === "Grade 10 - B");
+  const r = await st.request.post("/api/student/join", { data: { examId: ex.id, pin: ex.pin, studentId: bStudent.id } });
+  expect(r.status()).toBe(404);
+  // single list → no group step
+  await enterPin(st, "Group A only", ex.pin);
+  await expect(st.locator(".group-btn")).toHaveCount(0);
+  await expect(st.locator(".name-btn")).toHaveCount(5);
+
+  // Link list B as well (allowed while idle) → group step appears.
+  await admin.request.put(`/api/admin/exams/${ex.id}`, { data: { listIds: [9001, 9002] } });
+  const v2 = await (await st.request.post("/api/student/verify", { data: { examId: ex.id, pin: ex.pin } })).json();
+  expect(v2.students.length).toBe(10);
+  await admin.request.put(`/api/admin/exams/${ex.id}`, { data: { enabled: false } });
 });

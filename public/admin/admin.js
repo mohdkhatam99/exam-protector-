@@ -170,14 +170,14 @@
       return;
     }
     el.innerHTML = `<div class="table-wrap"><table>
-      <thead><tr><th>Exam</th><th>Status</th><th>Visible to students</th><th>PIN</th><th>Questions</th><th>Student list</th><th>Time</th><th></th></tr></thead>
+      <thead><tr><th>Exam</th><th>Status</th><th>Visible to students</th><th>PIN</th><th>Questions</th><th>Student lists</th><th>Time</th><th></th></tr></thead>
       <tbody>${exams.map((e) => `<tr>
         <td><a href="#/exam/${e.id}" dir="auto"><b>${esc(e.title)}</b></a></td>
         <td>${stateBadge(e.state)}</td>
         <td><label class="switch"><input type="checkbox" data-enable="${e.id}" ${e.enabled ? "checked" : ""}> <span class="small">${e.enabled ? "On" : "Off"}</span></label></td>
         <td class="num" dir="ltr">${esc(e.pin)}</td>
         <td class="num">${e.questionCount}</td>
-        <td dir="auto">${e.listName ? esc(e.listName) : `<span class="badge warn">none</span>`}</td>
+        <td dir="auto" class="small">${e.listNames ? esc(e.listNames) : `<span class="badge warn">none</span>`}</td>
         <td class="num">${e.durationMin} min</td>
         <td><div class="row"><a class="btn sm" href="#/exam/${e.id}">Edit</a><a class="btn sm" href="#/monitor/${e.id}">Monitor</a><a class="btn sm" href="#/results/${e.id}">Results</a></div></td>
       </tr>`).join("")}</tbody></table></div>`;
@@ -190,9 +190,18 @@
     );
   }
 
-  function listOptions(selected) {
-    return `<option value="">— none —</option>` + lists.map((l) => `<option value="${l.id}" ${l.id === selected ? "selected" : ""}>${esc(l.name)} (${l.count})</option>`).join("");
+  // Checkbox picker: an exam can take one or more student lists (e.g. every group of a grade).
+  function listChecks(selected, disabled = false) {
+    if (!lists.length) return `<p class="muted small">No student lists yet. Upload them under <a href="#/lists">Student lists</a>.</p>`;
+    return `<input type="search" class="list-filter" placeholder="Filter lists…" dir="auto" style="margin-bottom:8px">
+      <div class="checks list-checks">${lists.slice().sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true })).map((l) => `<label data-name="${esc(l.name.toLowerCase())}"><input type="checkbox" value="${l.id}" ${selected.includes(l.id) ? "checked" : ""} ${disabled ? "disabled" : ""}>
+        <span dir="auto">${esc(l.name)}</span> <span class="muted small">(${l.count})</span></label>`).join("")}</div>`;
   }
+  function wireListChecks(root) {
+    const f = root.querySelector(".list-filter");
+    if (f) f.oninput = () => root.querySelectorAll(".list-checks label").forEach((l) => l.classList.toggle("hidden", !l.dataset.name.includes(f.value.trim().toLowerCase())));
+  }
+  const checkedLists = (root) => [...root.querySelectorAll(".list-checks input:checked")].map((c) => Number(c.value));
 
   async function newExam() {
     await loadLists();
@@ -200,15 +209,15 @@
       <form id="f">
         <div class="field"><label for="t">Title</label><input id="t" required maxlength="200" dir="auto" placeholder="e.g. Physics – Midterm"></div>
         <div class="field"><label for="d">Time limit (minutes)</label><input id="d" type="number" min="1" max="600" value="30" required></div>
-        <div class="field"><label for="l">Student list</label><select id="l">${listOptions(null)}</select>
-          <p class="muted small">You can upload lists under <a href="#/lists">Student lists</a>.</p></div>
+        <div class="field"><label>Student lists (tick every group that sits this exam)</label>${listChecks([])}</div>
         <p class="muted small">A 6-digit PIN is generated automatically.</p>
         <div class="row"><span class="spacer"></span><button type="button" class="btn" id="c">Cancel</button><button class="btn primary">Create</button></div>
       </form>`);
     b.querySelector("#c").onclick = closeDlg;
+    wireListChecks(b);
     b.querySelector("#f").onsubmit = async (e) => {
       e.preventDefault();
-      const r = await act(() => call("POST", "/api/admin/exams", { title: b.querySelector("#t").value, durationMin: Number(b.querySelector("#d").value), listId: Number(b.querySelector("#l").value) || null }));
+      const r = await act(() => call("POST", "/api/admin/exams", { title: b.querySelector("#t").value, durationMin: Number(b.querySelector("#d").value), listIds: checkedLists(b) }));
       if (r) {
         closeDlg();
         location.hash = `#/exam/${r.id}`;
@@ -267,7 +276,8 @@
               <div class="field"><label class="switch"><input type="checkbox" id="en" ${e.enabled ? "checked" : ""}> Visible on student site</label></div>
               <div class="field"><label for="t">Title</label><input id="t" value="${esc(e.title)}" maxlength="200" dir="auto" required></div>
               <div class="field"><label for="d">Time limit (minutes)</label><input id="d" type="number" min="1" max="600" value="${e.durationMin}" ${e.state !== "idle" ? "disabled" : ""}></div>
-              <div class="field"><label for="l">Student list</label><select id="l" ${data.locked ? "disabled" : ""}>${listOptions(e.listId)}</select></div>
+              <div class="field"><label>Student lists</label>${listChecks(e.listIds)}
+                ${data.locked ? `<p class="muted small">Students have joined: you can add lists, but not remove a list whose students already joined.</p>` : ""}</div>
               <div class="field"><label class="switch"><input type="checkbox" id="bv" ${e.boardVisible ? "checked" : ""}> Show on scoreboard</label></div>
               <div class="field"><label for="nm">Name on scoreboard</label>
                 <select id="nm">
@@ -301,6 +311,7 @@
       const r = await act(() => call("POST", `/api/admin/exams/${id}/pin`), "New PIN generated");
       if (r) document.getElementById("pin").textContent = r.pin;
     };
+    wireListChecks(document.getElementById("sf"));
     document.getElementById("sf").onsubmit = async (ev) => {
       ev.preventDefault();
       const body = {
@@ -310,7 +321,7 @@
         boardNameMode: document.getElementById("nm").value,
       };
       if (e.state === "idle") body.durationMin = Number(document.getElementById("d").value);
-      if (!data.locked) body.listId = Number(document.getElementById("l").value) || null;
+      body.listIds = checkedLists(document.getElementById("sf"));
       if (await act(() => call("PUT", `/api/admin/exams/${id}`, body), "Settings saved")) examEdit(id);
     };
     document.getElementById("reset").onclick = () => controlExam(id, "reset", () => examEdit(id));
@@ -516,8 +527,8 @@
       <div class="stats" id="mcounts" style="grid-template-columns:repeat(4,1fr);max-width:640px;margin-bottom:16px"></div>
       <div class="grid2">
         <div class="table-wrap"><table>
-          <thead><tr><th>Student</th><th>Status</th><th>Answered</th><th>Warnings</th><th>Time left</th><th>Actions</th></tr></thead>
-          <tbody id="mrows"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody></table></div>
+          <thead><tr><th>Student</th><th>Group</th><th>Status</th><th>Answered</th><th>Warnings</th><th>Time left</th><th>Actions</th></tr></thead>
+          <tbody id="mrows"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody></table></div>
         <section class="card"><h2>Alerts</h2><div class="feed" id="feed"><p class="muted">No alerts yet.</p></div></section>
       </div>`;
 
@@ -567,12 +578,13 @@
         ].join("");
         return `<tr>
           <td><b dir="auto">${esc(s.name)}</b>${s.code ? `<div class="muted small" dir="ltr">${esc(s.code)}</div>` : ""}</td>
+          <td class="small" dir="auto">${esc(s.group)}</td>
           <td>${statusBadge(s.status)}${s.status === "submitted" && s.score !== null ? ` <span class="small num">${s.score}/${s.maxScore}</span>` : ""}</td>
           <td class="num">${a ? `${s.answered}/${d.questionCount}` : "–"}</td>
           <td class="num">${s.violations ? `<span class="badge warn">${s.violations}</span>` : "0"}</td>
           <td class="num" dir="ltr">${s.remainingMs !== null && e.state !== "idle" ? fmtTime(s.remainingMs) : "–"}${s.extraMin ? ` <span class="muted small">(+${s.extraMin})</span>` : ""}</td>
           <td><div class="row">${acts}</div></td></tr>`;
-      }).join("") : `<tr><td colspan="6" class="empty">No student list attached to this exam.</td></tr>`;
+      }).join("") : `<tr><td colspan="7" class="empty">No student list linked to this exam.</td></tr>`;
       document.querySelectorAll("#mrows [data-x]").forEach((b) => (b.onclick = () => studentAction(b.dataset.x, b.dataset.id, b.dataset.name)));
 
       if (d.events.length) {
@@ -619,9 +631,9 @@
         <span class="spacer"></span><button class="btn" id="xlsx">⬇ Excel</button><button class="btn" id="csv">⬇ CSV</button></div>
       <p class="muted">${done.length} submitted of ${d.rows.length} students · average ${(avg * 100).toFixed(1)}%</p>
       <div class="table-wrap"><table>
-        <thead><tr><th>#</th><th>Name</th><th>Student ID</th><th>Status</th><th>Score</th><th>%</th><th>Warnings</th><th>Submitted</th><th>How</th></tr></thead>
+        <thead><tr><th>#</th><th>Name</th><th>Student ID</th><th>Group</th><th>Status</th><th>Score</th><th>%</th><th>Warnings</th><th>Submitted</th><th>How</th></tr></thead>
         <tbody>${d.rows.map((r, i) => `<tr>
-          <td class="num">${i + 1}</td><td dir="auto"><b>${esc(r.name)}</b></td><td dir="ltr">${esc(r.code || "")}</td>
+          <td class="num">${i + 1}</td><td dir="auto"><b>${esc(r.name)}</b></td><td dir="ltr">${esc(r.code || "")}</td><td class="small" dir="auto">${esc(r.group)}</td>
           <td>${r.status === "submitted" ? `<span class="badge ok">submitted</span>` : r.status === "absent" ? `<span class="badge">absent</span>` : `<span class="badge primary">in progress</span>`}</td>
           <td class="num">${r.score !== null ? `${r.score}/${r.maxScore}` : ""}</td>
           <td class="num">${r.score !== null ? ((r.score / (r.maxScore || 1)) * 100).toFixed(0) + "%" : ""}</td>
@@ -629,10 +641,10 @@
           <td class="small">${{ student: "by student", time: "time up", exam_ended: "exam ended" }[r.submitReason] || ""}</td></tr>`).join("")}</tbody></table></div>`;
 
     const sheet = () => {
-      const header = ["Name", "Student ID", "Status", "Score", "Max", "Percent", "Warnings", "Extra min", "Joined", "Submitted", "Submitted how", ...d.questions.map((q) => `Q${q.n}`)];
-      const key = ["", "", "ANSWER KEY", "", "", "", "", "", "", "", "", ...d.questions.map((q) => q.correct)];
+      const header = ["Name", "Student ID", "Group", "Status", "Score", "Max", "Percent", "Warnings", "Extra min", "Joined", "Submitted", "Submitted how", ...d.questions.map((q) => `Q${q.n}`)];
+      const key = ["", "", "", "ANSWER KEY", "", "", "", "", "", "", "", "", ...d.questions.map((q) => q.correct)];
       const rows = d.rows.map((r) => [
-        r.name, r.code || "", r.status, r.score ?? "", r.maxScore ?? "",
+        r.name, r.code || "", r.group, r.status, r.score ?? "", r.maxScore ?? "",
         r.score !== null ? Math.round((r.score / (r.maxScore || 1)) * 1000) / 10 : "",
         r.violations, r.extraMin, fmtDate(r.joinedAt), fmtDate(r.submittedAt), r.submitReason || "", ...r.answers,
       ]);

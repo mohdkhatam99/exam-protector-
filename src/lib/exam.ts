@@ -160,3 +160,12 @@ export const VIOLATION_TEXT: Record<string, string> = {
 export function violationMessage(examTitle: string, name: string, kind: string, count: number): string {
   return `⚠️ ${examTitle} – ${name} ${VIOLATION_TEXT[kind] || kind} (${ordinal(count)} time)`;
 }
+
+/** Student lists linked to an exam (an exam can take several lists, e.g. one per group). */
+export async function examListIds(db: D1Database, examId: number): Promise<number[]> {
+  const { results } = await db.prepare("SELECT list_id FROM exam_lists WHERE exam_id = ? ORDER BY list_id").bind(examId).all<{ list_id: number }>();
+  return results.map((r) => r.list_id);
+}
+
+/** SQL condition: list_students alias `s` belongs to one of the exam's lists (bind the exam id). */
+export const IN_EXAM_LISTS = "s.list_id IN (SELECT list_id FROM exam_lists WHERE exam_id = ?)";

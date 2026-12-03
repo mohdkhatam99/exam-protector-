@@ -3,7 +3,7 @@ import {
   randomPin, clientIp, rateLimited, rateHit, str, int,
 } from "../lib/util";
 import {
-  ExamRow, getExam, sweepExam, baseRemaining, attemptRemaining, finalizeAttempt, logEvent,
+  ExamRow, getExam, sweepExam, baseRemaining, attemptRemaining, finalizeAttempt, logEvent, examListIds, IN_EXAM_LISTS,
 } from "../lib/exam";
 
 const SESSION_COOKIE = "ep_admin";
@@ -84,7 +84,7 @@ async function mustExam(env: Env, id: number): Promise<ExamRow> {
 function examSummary(e: ExamRow) {
   return {
     id: e.id, title: e.title, durationMin: e.duration_min, pin: e.pin, enabled: !!e.enabled, state: e.state,
-    listId: e.list_id, boardVisible: !!e.board_visible, boardNameMode: e.board_name_mode,
+    boardVisible: !!e.board_visible, boardNameMode: e.board_name_mode,
     remainingMs: Math.max(0, baseRemaining(e)),
   };
 }
@@ -113,6 +113,25 @@ export function validateQuestions(input: unknown): QIn[] {
   });
 }
 
+/** Validate a list of student-list ids and store them as the exam's lists. */
+async function parseListIds(env: Env, v: unknown): Promise<number[]> {
+  if (v === null || v === undefined) return [];
+  if (!Array.isArray(v) || v.length > 50) throw new HttpError(400, "Bad student list selection");
+  const ids = [...new Set(v.map((x) => int(x, 1, 1e12, "listId")))];
+  if (ids.length) {
+    const { results } = await env.DB.prepare(`SELECT id FROM student_lists WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
+    if (results.length !== ids.length) throw new HttpError(400, "Student list not found");
+  }
+  return ids;
+}
+
+function setListsStmts(env: Env, examId: number, ids: number[]) {
+  return [
+    env.DB.prepare("DELETE FROM exam_lists WHERE exam_id = ?").bind(examId),
+    ...ids.map((l) => env.DB.prepare("INSERT INTO exam_lists (exam_id, list_id) VALUES (?, ?)").bind(examId, l)),
+  ];
+}
+
 async function hasAttempts(env: Env, examId: number) {
   return !!(await env.DB.prepare("SELECT 1 FROM attempts WHERE exam_id = ? LIMIT 1").bind(examId).first());
 }
@@ -122,21 +141,29 @@ async function hasAttempts(env: Env, examId: number) {
 async function listExams(env: Env) {
   const { results } = await env.DB.prepare(
     `SELECT e.*, (SELECT COUNT(*) FROM questions q WHERE q.exam_id = e.id) AS qcount,
-            l.name AS list_name
-     FROM exams e LEFT JOIN student_lists l ON l.id = e.list_id ORDER BY e.created_at DESC, e.id DESC`
-  ).all<ExamRow & { qcount: number; list_name: string | null }>();
-  return json({ exams: results.map((e) => ({ ...examSummary(e), questionCount: e.qcount, listName: e.list_name })) });
+            (SELECT GROUP_CONCAT(l.name, ' · ') FROM exam_lists x JOIN student_lists l ON l.id = x.list_id WHERE x.exam_id = e.id) AS list_names,
+            (SELECT GROUP_CONCAT(x.list_id) FROM exam_lists x WHERE x.exam_id = e.id) AS list_ids
+     FROM exams e ORDER BY e.created_at DESC, e.id DESC`
+  ).all<ExamRow & { qcount: number; list_names: string | null; list_ids: string | null }>();
+  return json({
+    exams: results.map((e) => ({
+      ...examSummary(e), questionCount: e.qcount, listNames: e.list_names,
+      listIds: e.list_ids ? e.list_ids.split(",").map(Number) : [],
+    })),
+  });
 }
 
 async function createExam(req: Request, env: Env) {
   const b = await readJson(req);
   const title = str(b.title, 200, "Title");
   const duration = int(b.durationMin, 1, 600, "Time limit");
-  const listId = b.listId ? int(b.listId, 1, 1e12, "listId") : null;
+  const listIds = await parseListIds(env, b.listIds);
   const res = await env.DB.prepare(
-    "INSERT INTO exams (title, duration_min, pin, list_id, created_at) VALUES (?, ?, ?, ?, ?)"
-  ).bind(title, duration, randomPin(), listId, Date.now()).run();
-  return json({ id: res.meta.last_row_id });
+    "INSERT INTO exams (title, duration_min, pin, created_at) VALUES (?, ?, ?, ?)"
+  ).bind(title, duration, randomPin(), Date.now()).run();
+  const id = res.meta.last_row_id;
+  if (listIds.length) await env.DB.batch(setListsStmts(env, id, listIds));
+  return json({ id });
 }
 
 async function getExamDetail(env: Env, id: number) {
@@ -144,7 +171,7 @@ async function getExamDetail(env: Env, id: number) {
   const { results } = await env.DB.prepare("SELECT type, text, options, correct FROM questions WHERE exam_id = ? ORDER BY position")
     .bind(id).all<{ type: string; text: string; options: string; correct: number }>();
   return json({
-    exam: examSummary(e),
+    exam: { ...examSummary(e), listIds: await examListIds(env.DB, id) },
     locked: await hasAttempts(env, id),
     questions: results.map((q) => ({ ...q, options: JSON.parse(q.options) })),
   });
@@ -159,19 +186,27 @@ async function updateExam(req: Request, env: Env, id: number) {
   const boardVisible = b.boardVisible !== undefined ? (b.boardVisible ? 1 : 0) : e.board_visible;
   const mode = b.boardNameMode !== undefined ? String(b.boardNameMode) : e.board_name_mode;
   if (!["full", "short", "id"].includes(mode)) throw new HttpError(400, "Bad name display mode");
-  let listId = e.list_id;
-  if (b.listId !== undefined) {
-    listId = b.listId ? int(b.listId, 1, 1e12, "listId") : null;
-    if (listId !== e.list_id && (await hasAttempts(env, id)))
-      throw new HttpError(409, "Students already joined this exam. Reset the exam before changing its student list.");
-    if (listId && !(await env.DB.prepare("SELECT 1 FROM student_lists WHERE id = ?").bind(listId).first()))
-      throw new HttpError(400, "Student list not found");
+  let listIds: number[] | null = null;
+  if (b.listIds !== undefined) {
+    listIds = await parseListIds(env, b.listIds);
+    const current = await examListIds(env.DB, id);
+    const removed = current.filter((l) => !listIds!.includes(l));
+    if (removed.length) {
+      const used = await env.DB.prepare(
+        `SELECT 1 FROM attempts a JOIN list_students s ON s.id = a.list_student_id
+         WHERE a.exam_id = ? AND s.list_id IN (${removed.map(() => "?").join(",")}) LIMIT 1`
+      ).bind(id, ...removed).first();
+      if (used) throw new HttpError(409, "Students from a list you removed already joined this exam. Reset the exam first.");
+    }
   }
   if (duration !== e.duration_min && e.state !== "idle")
     throw new HttpError(409, "Time limit can't change after the exam has started. Use “add extra time” per student instead.");
-  await env.DB.prepare(
-    "UPDATE exams SET title = ?, duration_min = ?, enabled = ?, board_visible = ?, board_name_mode = ?, list_id = ? WHERE id = ?"
-  ).bind(title, duration, enabled, boardVisible, mode, listId, id).run();
+  await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE exams SET title = ?, duration_min = ?, enabled = ?, board_visible = ?, board_name_mode = ? WHERE id = ?"
+    ).bind(title, duration, enabled, boardVisible, mode, id),
+    ...(listIds ? setListsStmts(env, id, listIds) : []),
+  ]);
   return json({ ok: true });
 }
 
@@ -237,7 +272,7 @@ async function control(req: Request, env: Env, id: number) {
 async function startExam(db: D1Database, e: ExamRow, now: number) {
   const q = await db.prepare("SELECT COUNT(*) AS n FROM questions WHERE exam_id = ?").bind(e.id).first<{ n: number }>();
   if (!q?.n) throw new HttpError(409, `“${e.title}” has no questions`);
-  if (!e.list_id) throw new HttpError(409, `“${e.title}” has no student list`);
+  if (!(await examListIds(db, e.id)).length) throw new HttpError(409, `“${e.title}” has no student list`);
   await db.prepare("UPDATE exams SET state = 'running', started_at = ?, paused_at = NULL, paused_total_ms = 0, enabled = 1 WHERE id = ? AND state = 'idle'")
     .bind(now, e.id).run();
   await logEvent(db, e.id, null, "exam_started", "info", `▶️ ${e.title} started`);
@@ -300,9 +335,8 @@ async function examCounts(env: Env, e: ExamRow) {
             SUM(status = 'active') AS active
      FROM attempts WHERE exam_id = ?`
   ).bind(e.id).first<{ joined: number; submitted: number | null; flagged: number | null; active: number | null }>();
-  const total = e.list_id
-    ? (await env.DB.prepare("SELECT COUNT(*) AS n FROM list_students WHERE list_id = ?").bind(e.list_id).first<{ n: number }>())?.n || 0
-    : 0;
+  const total =
+    (await env.DB.prepare(`SELECT COUNT(*) AS n FROM list_students s WHERE ${IN_EXAM_LISTS}`).bind(e.id).first<{ n: number }>())?.n || 0;
   return { total, joined: c?.joined || 0, submitted: c?.submitted || 0, flagged: c?.flagged || 0, active: c?.active || 0 };
 }
 
@@ -324,14 +358,14 @@ async function monitor(env: Env, id: number, url: URL) {
   const now = Date.now();
   const since = Number(url.searchParams.get("since") || 0);
   const { results: rows } = await env.DB.prepare(
-    `SELECT s.id AS sid, s.name, s.student_code AS code,
+    `SELECT s.id AS sid, s.name, s.student_code AS code, l.name AS grp,
             a.id AS aid, a.status, a.locked, a.violations, a.strikes, a.extra_ms, a.score, a.max_score,
             a.last_seen, a.submitted_at, a.submit_reason,
             (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id AND x.choice IS NOT NULL) AS answered
-     FROM list_students s
+     FROM list_students s JOIN student_lists l ON l.id = s.list_id
      LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
-     WHERE s.list_id = ? ORDER BY s.position`
-  ).bind(id, e.list_id ?? -1).all<any>();
+     WHERE ${IN_EXAM_LISTS} ORDER BY l.name, s.list_id, s.position`
+  ).bind(id, id).all<any>();
   const qcount = (await env.DB.prepare("SELECT COUNT(*) AS n FROM questions WHERE exam_id = ?").bind(id).first<{ n: number }>())?.n || 0;
   const students = rows.map((r) => {
     let status = "not_joined";
@@ -342,7 +376,7 @@ async function monitor(env: Env, id: number, url: URL) {
       else status = r.violations > 0 ? "flagged" : "answering";
     }
     return {
-      studentId: r.sid, name: r.name, code: r.code, attemptId: r.aid, status,
+      studentId: r.sid, name: r.name, code: r.code, group: r.grp, attemptId: r.aid, status,
       violations: r.violations || 0, strikes: r.strikes || 0, extraMin: Math.round((r.extra_ms || 0) / 60000),
       answered: r.answered || 0, score: r.score, maxScore: r.max_score, lastSeen: r.last_seen,
       submittedAt: r.submitted_at, submitReason: r.submit_reason,
@@ -401,11 +435,12 @@ async function results(env: Env, id: number) {
   const { results: qs } = await env.DB.prepare("SELECT id, position, text, options, correct FROM questions WHERE exam_id = ? ORDER BY position")
     .bind(id).all<any>();
   const { results: rows } = await env.DB.prepare(
-    `SELECT s.name, s.student_code AS code, a.id AS aid, a.status, a.score, a.max_score, a.violations,
+    `SELECT s.name, s.student_code AS code, l.name AS grp, a.id AS aid, a.status, a.score, a.max_score, a.violations,
             a.joined_at, a.submitted_at, a.submit_reason, a.extra_ms
-     FROM list_students s LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
-     WHERE s.list_id = ? ORDER BY s.position`
-  ).bind(id, e.list_id ?? -1).all<any>();
+     FROM list_students s JOIN student_lists l ON l.id = s.list_id
+     LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
+     WHERE ${IN_EXAM_LISTS} ORDER BY l.name, s.list_id, s.position`
+  ).bind(id, id).all<any>();
   const { results: ans } = await env.DB.prepare(
     "SELECT x.attempt_id, x.question_id, x.choice FROM answers x JOIN attempts a ON a.id = x.attempt_id WHERE a.exam_id = ?"
   ).bind(id).all<{ attempt_id: number; question_id: number; choice: number | null }>();
@@ -419,7 +454,7 @@ async function results(env: Env, id: number) {
     exam: examSummary(e),
     questions: qs.map((q) => ({ n: q.position + 1, text: q.text, correct: letters[q.correct] })),
     rows: rows.map((r) => ({
-      name: r.name, code: r.code,
+      name: r.name, code: r.code, group: r.grp,
       status: !r.aid ? "absent" : r.status === "submitted" ? "submitted" : "in progress",
       score: r.score, maxScore: r.max_score, violations: r.violations ?? 0,
       joinedAt: r.joined_at, submittedAt: r.submitted_at, submitReason: r.submit_reason,
@@ -437,7 +472,7 @@ async function results(env: Env, id: number) {
 async function lists(env: Env) {
   const { results } = await env.DB.prepare(
     `SELECT l.id, l.name, l.created_at, (SELECT COUNT(*) FROM list_students s WHERE s.list_id = l.id) AS count,
-            (SELECT GROUP_CONCAT(title, ', ') FROM exams e WHERE e.list_id = l.id) AS used_by
+            (SELECT GROUP_CONCAT(e.title, ', ') FROM exam_lists x JOIN exams e ON e.id = x.exam_id WHERE x.list_id = l.id) AS used_by
      FROM student_lists l ORDER BY l.created_at DESC, l.id DESC`
   ).all();
   return json({ lists: results });

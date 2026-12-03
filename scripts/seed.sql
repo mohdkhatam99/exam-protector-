@@ -1,4 +1,5 @@
--- Demo data: one student list, two exams (Physics + Math), one scoreboard screen.
+-- Demo data: Grade 10 split into two group lists (10-A, 10-B), two exams (Physics + Math)
+-- linked to both lists, and one scoreboard screen.
 -- The admin account is NOT seeded here: it is created on first login from
 -- ADMIN_USERNAME / ADMIN_PASSWORD (see README).
 -- Safe to re-run: it wipes previous demo rows with the same ids first.
@@ -7,27 +8,31 @@ DELETE FROM answers WHERE attempt_id IN (SELECT id FROM attempts WHERE exam_id I
 DELETE FROM attempts WHERE exam_id IN (9001, 9002);
 DELETE FROM events WHERE exam_id IN (9001, 9002);
 DELETE FROM questions WHERE exam_id IN (9001, 9002);
+DELETE FROM exam_lists WHERE exam_id IN (9001, 9002) OR list_id IN (9001, 9002);
 DELETE FROM exams WHERE id IN (9001, 9002);
-DELETE FROM list_students WHERE list_id = 9001;
-DELETE FROM student_lists WHERE id = 9001;
+DELETE FROM list_students WHERE list_id IN (9001, 9002);
+DELETE FROM student_lists WHERE id IN (9001, 9002);
 DELETE FROM screens WHERE name = 'Screen A';
 
-INSERT INTO student_lists (id, name, created_at) VALUES (9001, 'Demo class 10-A', 1767225600000);
+INSERT INTO student_lists (id, name, created_at) VALUES
+  (9001, 'Grade 10 - A', 1767225600000),
+  (9002, 'Grade 10 - B', 1767225600001);
 INSERT INTO list_students (list_id, name, student_code, position) VALUES
   (9001, 'Ali Hassan',     '2024001', 0),
   (9001, 'Sara Ahmed',     '2024002', 1),
   (9001, 'محمد خالد',      '2024003', 2),
   (9001, 'فاطمة علي',      '2024004', 3),
   (9001, 'Omar Yousef',    '2024005', 4),
-  (9001, 'ليلى محمود',     '2024006', 5),
-  (9001, 'Yusuf Ibrahim',  '2024007', 6),
-  (9001, 'نور الهدى سالم', '2024008', 7),
-  (9001, 'Hana Khalil',    '2024009', 8),
-  (9001, 'أحمد عبد الله',  '2024010', 9);
+  (9002, 'ليلى محمود',     '2024006', 0),
+  (9002, 'Yusuf Ibrahim',  '2024007', 1),
+  (9002, 'نور الهدى سالم', '2024008', 2),
+  (9002, 'Hana Khalil',    '2024009', 3),
+  (9002, 'أحمد عبد الله',  '2024010', 4);
 
-INSERT INTO exams (id, title, duration_min, pin, enabled, list_id, board_visible, board_name_mode, created_at) VALUES
-  (9001, 'Physics', 20, '111111', 1, 9001, 1, 'full',  1767225600000),
-  (9002, 'Math',    15, '222222', 1, 9001, 1, 'short', 1767225600001);
+INSERT INTO exams (id, title, duration_min, pin, enabled, board_visible, board_name_mode, created_at) VALUES
+  (9001, 'Physics', 20, '111111', 1, 1, 'full',  1767225600000),
+  (9002, 'Math',    15, '222222', 1, 1, 'short', 1767225600001);
+INSERT INTO exam_lists (exam_id, list_id) VALUES (9001, 9001), (9001, 9002), (9002, 9001), (9002, 9002);
 
 INSERT INTO questions (exam_id, position, type, text, options, correct) VALUES
   (9001, 0, 'mcq', 'What is the SI unit of force?', '["Newton","Joule","Watt","Pascal"]', 0),

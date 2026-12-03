@@ -4,7 +4,7 @@ import {
 } from "../lib/util";
 import {
   ExamRow, AttemptRow, getExam, attemptRemaining, baseRemaining, finalizeAttempt, logEvent,
-  GRACE_MS, MAX_STRIKES, violationMessage, VIOLATION_TEXT,
+  GRACE_MS, MAX_STRIKES, violationMessage, VIOLATION_TEXT, IN_EXAM_LISTS,
 } from "../lib/exam";
 
 const DEVICE_COOKIE = "ep_dev";
@@ -136,15 +136,16 @@ async function checkPin(ctx: Ctx, examId: number, pin: unknown): Promise<ExamRow
 async function verify(ctx: Ctx) {
   const body = await readJson(ctx.req);
   const exam = await checkPin(ctx, int(body.examId, 1, 1e12, "examId"), body.pin);
-  if (!exam.list_id) throw new HttpError(409, "No student list is attached to this exam yet", "no_list");
   const { results } = await ctx.env.DB
     .prepare(
-      `SELECT s.id, s.name, s.student_code AS code, (a.id IS NOT NULL) AS taken
-       FROM list_students s LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
-       WHERE s.list_id = ? ORDER BY s.position`
+      `SELECT s.id, s.name, s.student_code AS code, l.name AS grp, (a.id IS NOT NULL) AS taken
+       FROM list_students s JOIN student_lists l ON l.id = s.list_id
+       LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
+       WHERE ${IN_EXAM_LISTS} ORDER BY l.name, s.list_id, s.position`
     )
-    .bind(exam.id, exam.list_id)
+    .bind(exam.id, exam.id)
     .all();
+  if (!results.length) throw new HttpError(409, "No student list is linked to this exam yet", "no_list");
   return reply(ctx, { exam: { id: exam.id, title: exam.title, state: exam.state }, students: results });
 }
 
@@ -157,8 +158,8 @@ async function join(ctx: Ctx) {
   if (exam.state === "running" && baseRemaining(exam) <= 0) throw new HttpError(409, "This exam has ended", "ended");
 
   const student = await db
-    .prepare("SELECT id, name, student_code FROM list_students WHERE id = ? AND list_id = ?")
-    .bind(studentId, exam.list_id)
+    .prepare(`SELECT s.id, s.name, s.student_code FROM list_students s WHERE s.id = ? AND ${IN_EXAM_LISTS}`)
+    .bind(studentId, exam.id)
     .first<{ id: number; name: string; student_code: string | null }>();
   if (!student) throw new HttpError(404, "Name not found in this exam's list", "bad_name");
 
