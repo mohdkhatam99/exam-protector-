@@ -1,0 +1,63 @@
+import { Env, HttpError, json, readJson, shortName, str } from "../lib/util";
+import { ExamRow, sweepExam } from "../lib/exam";
+
+// POST /api/board/register {name} → registers (or re-uses) a named screen
+async function register(req: Request, env: Env) {
+  const name = str((await readJson(req)).name, 60, "Screen name");
+  await env.DB.prepare("INSERT OR IGNORE INTO screens (name, created_at, last_seen) VALUES (?, ?, ?)")
+    .bind(name, Date.now(), Date.now()).run();
+  return json({ ok: true, name });
+}
+
+function display(mode: string, name: string, code: string | null): string {
+  if (mode === "id") return code || shortName(name);
+  if (mode === "short") return shortName(name);
+  return name;
+}
+
+// GET /api/board/feed?screen=Screen%20A
+async function feed(env: Env, url: URL) {
+  const name = url.searchParams.get("screen") || "";
+  const screen = await env.DB.prepare("SELECT * FROM screens WHERE name = ?").bind(name).first<any>();
+  if (!screen) throw new HttpError(404, "Screen not registered", "unknown_screen");
+  const now = Date.now();
+  if (!screen.last_seen || now - screen.last_seen > 10_000)
+    await env.DB.prepare("UPDATE screens SET last_seen = ? WHERE id = ?").bind(now, screen.id).run();
+
+  const ids: number[] = JSON.parse(screen.exam_ids);
+  const exams = [];
+  if (screen.mode !== "blank" && ids.length) {
+    const { results } = await env.DB.prepare(
+      `SELECT * FROM exams WHERE id IN (${ids.map(() => "?").join(",")}) AND board_visible = 1`
+    ).bind(...ids).all<ExamRow>();
+    const byId = new Map(results.map((e) => [e.id, e]));
+    for (const id of ids) {
+      let e = byId.get(id);
+      if (!e) continue;
+      e = await sweepExam(env.DB, e, now);
+      const { results: subs } = await env.DB.prepare(
+        `SELECT id, student_name, student_code, score, max_score, submitted_at FROM attempts
+         WHERE exam_id = ? AND status = 'submitted' ORDER BY submitted_at DESC, id DESC LIMIT 1000`
+      ).bind(e.id).all<any>();
+      exams.push({
+        id: e.id,
+        title: e.title,
+        state: e.state,
+        results: subs.map((s) => ({
+          key: s.id,
+          name: display(e!.board_name_mode, s.student_name, s.student_code),
+          score: s.score,
+          max: s.max_score,
+          at: s.submitted_at,
+        })),
+      });
+    }
+  }
+  return json({ screen: { name: screen.name, mode: screen.mode, rotateSec: screen.rotate_sec }, exams, now });
+}
+
+export async function handleBoard(req: Request, env: Env, path: string, url: URL): Promise<Response> {
+  if (req.method === "POST" && path === "register") return register(req, env);
+  if (req.method === "GET" && path === "feed") return feed(env, url);
+  throw new HttpError(404, "Not found");
+}

@@ -1,0 +1,565 @@
+import {
+  Env, HttpError, json, readJson, getCookie, cookie, randomToken, sha256, hashPassword, verifyPassword,
+  randomPin, clientIp, rateLimited, rateHit, str, int,
+} from "../lib/util";
+import {
+  ExamRow, getExam, sweepExam, baseRemaining, attemptRemaining, finalizeAttempt, logEvent,
+} from "../lib/exam";
+
+const SESSION_COOKIE = "ep_admin";
+const SESSION_MS = 12 * 60 * 60_000;
+
+// ---------- auth ----------
+
+async function ensureSeedAdmin(env: Env) {
+  const any = await env.DB.prepare("SELECT 1 FROM admins LIMIT 1").first();
+  if (any) return;
+  if (!env.ADMIN_USERNAME || !env.ADMIN_PASSWORD) return;
+  await env.DB.prepare("INSERT OR IGNORE INTO admins (username, password_hash, created_at) VALUES (?, ?, ?)")
+    .bind(env.ADMIN_USERNAME, await hashPassword(env.ADMIN_PASSWORD), Date.now())
+    .run();
+}
+
+async function currentAdmin(req: Request, env: Env): Promise<{ id: number; username: string } | null> {
+  const token = getCookie(req, SESSION_COOKIE);
+  if (!token) return null;
+  return env.DB.prepare(
+    `SELECT a.id, a.username FROM admin_sessions s JOIN admins a ON a.id = s.admin_id
+     WHERE s.token_hash = ? AND s.expires_at > ?`
+  )
+    .bind(await sha256(token), Date.now())
+    .first();
+}
+
+async function login(req: Request, env: Env) {
+  const body = await readJson(req);
+  const key = `login:${clientIp(req)}`;
+  if (await rateLimited(env.DB, key, 10, 10 * 60_000)) throw new HttpError(429, "Too many attempts. Try again in a few minutes.");
+  await ensureSeedAdmin(env);
+  const row = await env.DB.prepare("SELECT id, password_hash FROM admins WHERE username = ?")
+    .bind(String(body.username || ""))
+    .first<{ id: number; password_hash: string }>();
+  if (!row || !(await verifyPassword(String(body.password || ""), row.password_hash))) {
+    await rateHit(env.DB, key, 10 * 60_000);
+    throw new HttpError(401, "Wrong username or password");
+  }
+  const token = randomToken();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM admin_sessions WHERE expires_at < ?").bind(Date.now()),
+    env.DB.prepare("INSERT INTO admin_sessions (token_hash, admin_id, expires_at) VALUES (?, ?, ?)")
+      .bind(await sha256(token), row.id, Date.now() + SESSION_MS),
+  ]);
+  return json({ ok: true }, 200, { "set-cookie": cookie(req, SESSION_COOKIE, token, { maxAge: SESSION_MS / 1000, sameSite: "Strict" }) });
+}
+
+async function logout(req: Request, env: Env) {
+  const token = getCookie(req, SESSION_COOKIE);
+  if (token) await env.DB.prepare("DELETE FROM admin_sessions WHERE token_hash = ?").bind(await sha256(token)).run();
+  return json({ ok: true }, 200, { "set-cookie": cookie(req, SESSION_COOKIE, "", { maxAge: 0, sameSite: "Strict" }) });
+}
+
+async function changePassword(req: Request, env: Env, admin: { id: number }) {
+  const body = await readJson(req);
+  const row = await env.DB.prepare("SELECT password_hash FROM admins WHERE id = ?").bind(admin.id).first<{ password_hash: string }>();
+  if (!row || !(await verifyPassword(String(body.current || ""), row.password_hash))) throw new HttpError(400, "Current password is wrong");
+  const next = String(body.next || "");
+  if (next.length < 8) throw new HttpError(400, "New password must be at least 8 characters");
+  const token = getCookie(req, SESSION_COOKIE)!;
+  await env.DB.batch([
+    env.DB.prepare("UPDATE admins SET password_hash = ? WHERE id = ?").bind(await hashPassword(next), admin.id),
+    // sign out every other session
+    env.DB.prepare("DELETE FROM admin_sessions WHERE admin_id = ? AND token_hash != ?").bind(admin.id, await sha256(token)),
+  ]);
+  return json({ ok: true });
+}
+
+// ---------- helpers ----------
+
+async function mustExam(env: Env, id: number): Promise<ExamRow> {
+  const e = await getExam(env.DB, id);
+  if (!e) throw new HttpError(404, "Exam not found");
+  return e;
+}
+
+function examSummary(e: ExamRow) {
+  return {
+    id: e.id, title: e.title, durationMin: e.duration_min, pin: e.pin, enabled: !!e.enabled, state: e.state,
+    listId: e.list_id, boardVisible: !!e.board_visible, boardNameMode: e.board_name_mode,
+    remainingMs: Math.max(0, baseRemaining(e)),
+  };
+}
+
+interface QIn { type: string; text: string; options: string[]; correct: number }
+
+export function validateQuestions(input: unknown): QIn[] {
+  if (!Array.isArray(input)) throw new HttpError(400, "questions must be a list");
+  if (input.length > 500) throw new HttpError(400, "Too many questions (max 500)");
+  return input.map((q: any, i: number) => {
+    const n = `Question ${i + 1}`;
+    const type = q?.type === "tf" ? "tf" : q?.type === "mcq" ? "mcq" : null;
+    if (!type) throw new HttpError(400, `${n}: type must be "mcq" or "tf"`);
+    const text = str(q.text, 5000, `${n} text`);
+    let options: string[];
+    if (type === "tf") options = ["True", "False"];
+    else {
+      if (!Array.isArray(q.options)) throw new HttpError(400, `${n}: options missing`);
+      options = q.options.map((o: unknown) => (typeof o === "string" ? o.trim() : "")).filter(Boolean);
+      if (options.length !== q.options.length) throw new HttpError(400, `${n}: options cannot be empty`);
+      if (options.length < 2 || options.length > 6) throw new HttpError(400, `${n}: needs 2–6 options`);
+      if (options.some((o) => o.length > 1000)) throw new HttpError(400, `${n}: option too long`);
+    }
+    const correct = int(q.correct, 0, options.length - 1, `${n} correct answer`);
+    return { type, text, options, correct };
+  });
+}
+
+async function hasAttempts(env: Env, examId: number) {
+  return !!(await env.DB.prepare("SELECT 1 FROM attempts WHERE exam_id = ? LIMIT 1").bind(examId).first());
+}
+
+// ---------- exams ----------
+
+async function listExams(env: Env) {
+  const { results } = await env.DB.prepare(
+    `SELECT e.*, (SELECT COUNT(*) FROM questions q WHERE q.exam_id = e.id) AS qcount,
+            l.name AS list_name
+     FROM exams e LEFT JOIN student_lists l ON l.id = e.list_id ORDER BY e.created_at DESC, e.id DESC`
+  ).all<ExamRow & { qcount: number; list_name: string | null }>();
+  return json({ exams: results.map((e) => ({ ...examSummary(e), questionCount: e.qcount, listName: e.list_name })) });
+}
+
+async function createExam(req: Request, env: Env) {
+  const b = await readJson(req);
+  const title = str(b.title, 200, "Title");
+  const duration = int(b.durationMin, 1, 600, "Time limit");
+  const listId = b.listId ? int(b.listId, 1, 1e12, "listId") : null;
+  const res = await env.DB.prepare(
+    "INSERT INTO exams (title, duration_min, pin, list_id, created_at) VALUES (?, ?, ?, ?, ?)"
+  ).bind(title, duration, randomPin(), listId, Date.now()).run();
+  return json({ id: res.meta.last_row_id });
+}
+
+async function getExamDetail(env: Env, id: number) {
+  const e = await mustExam(env, id);
+  const { results } = await env.DB.prepare("SELECT type, text, options, correct FROM questions WHERE exam_id = ? ORDER BY position")
+    .bind(id).all<{ type: string; text: string; options: string; correct: number }>();
+  return json({
+    exam: examSummary(e),
+    locked: await hasAttempts(env, id),
+    questions: results.map((q) => ({ ...q, options: JSON.parse(q.options) })),
+  });
+}
+
+async function updateExam(req: Request, env: Env, id: number) {
+  const e = await mustExam(env, id);
+  const b = await readJson(req);
+  const title = b.title !== undefined ? str(b.title, 200, "Title") : e.title;
+  const duration = b.durationMin !== undefined ? int(b.durationMin, 1, 600, "Time limit") : e.duration_min;
+  const enabled = b.enabled !== undefined ? (b.enabled ? 1 : 0) : e.enabled;
+  const boardVisible = b.boardVisible !== undefined ? (b.boardVisible ? 1 : 0) : e.board_visible;
+  const mode = b.boardNameMode !== undefined ? String(b.boardNameMode) : e.board_name_mode;
+  if (!["full", "short", "id"].includes(mode)) throw new HttpError(400, "Bad name display mode");
+  let listId = e.list_id;
+  if (b.listId !== undefined) {
+    listId = b.listId ? int(b.listId, 1, 1e12, "listId") : null;
+    if (listId !== e.list_id && (await hasAttempts(env, id)))
+      throw new HttpError(409, "Students already joined this exam. Reset the exam before changing its student list.");
+    if (listId && !(await env.DB.prepare("SELECT 1 FROM student_lists WHERE id = ?").bind(listId).first()))
+      throw new HttpError(400, "Student list not found");
+  }
+  if (duration !== e.duration_min && e.state !== "idle")
+    throw new HttpError(409, "Time limit can't change after the exam has started. Use “add extra time” per student instead.");
+  await env.DB.prepare(
+    "UPDATE exams SET title = ?, duration_min = ?, enabled = ?, board_visible = ?, board_name_mode = ?, list_id = ? WHERE id = ?"
+  ).bind(title, duration, enabled, boardVisible, mode, listId, id).run();
+  return json({ ok: true });
+}
+
+async function deleteExam(env: Env, id: number) {
+  await mustExam(env, id);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM events WHERE exam_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM answers WHERE attempt_id IN (SELECT id FROM attempts WHERE exam_id = ?)").bind(id),
+    env.DB.prepare("DELETE FROM attempts WHERE exam_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM questions WHERE exam_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM exams WHERE id = ?").bind(id),
+  ]);
+  return json({ ok: true });
+}
+
+async function saveQuestions(req: Request, env: Env, id: number) {
+  await mustExam(env, id);
+  if (await hasAttempts(env, id))
+    throw new HttpError(409, "Students already joined this exam. Reset the exam before editing questions.");
+  const qs = validateQuestions((await readJson(req)).questions);
+  const stmts = [env.DB.prepare("DELETE FROM questions WHERE exam_id = ?").bind(id)];
+  qs.forEach((q, i) =>
+    stmts.push(
+      env.DB.prepare("INSERT INTO questions (exam_id, position, type, text, options, correct) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(id, i, q.type, q.text, JSON.stringify(q.options), q.correct)
+    )
+  );
+  await env.DB.batch(stmts);
+  return json({ ok: true, count: qs.length });
+}
+
+async function control(req: Request, env: Env, id: number) {
+  const e = await mustExam(env, id);
+  const { action } = await readJson(req);
+  const now = Date.now();
+  const db = env.DB;
+  switch (action) {
+    case "start": {
+      if (e.state === "paused") return control2(db, e, "resume", now);
+      if (e.state !== "idle") throw new HttpError(409, `Exam is already ${e.state}`);
+      await startExam(db, e, now);
+      break;
+    }
+    case "pause":
+    case "resume":
+    case "end":
+      return control2(db, e, action, now);
+    case "reset": {
+      await db.batch([
+        db.prepare("DELETE FROM answers WHERE attempt_id IN (SELECT id FROM attempts WHERE exam_id = ?)").bind(id),
+        db.prepare("DELETE FROM attempts WHERE exam_id = ?").bind(id),
+        db.prepare("DELETE FROM events WHERE exam_id = ?").bind(id),
+        db.prepare("UPDATE exams SET state = 'idle', started_at = NULL, paused_at = NULL, paused_total_ms = 0, ended_at = NULL WHERE id = ?").bind(id),
+      ]);
+      break;
+    }
+    default:
+      throw new HttpError(400, "Unknown action");
+  }
+  return json({ ok: true });
+}
+
+async function startExam(db: D1Database, e: ExamRow, now: number) {
+  const q = await db.prepare("SELECT COUNT(*) AS n FROM questions WHERE exam_id = ?").bind(e.id).first<{ n: number }>();
+  if (!q?.n) throw new HttpError(409, `“${e.title}” has no questions`);
+  if (!e.list_id) throw new HttpError(409, `“${e.title}” has no student list`);
+  await db.prepare("UPDATE exams SET state = 'running', started_at = ?, paused_at = NULL, paused_total_ms = 0, enabled = 1 WHERE id = ? AND state = 'idle'")
+    .bind(now, e.id).run();
+  await logEvent(db, e.id, null, "exam_started", "info", `▶️ ${e.title} started`);
+}
+
+async function control2(db: D1Database, e: ExamRow, action: string, now: number) {
+  if (action === "pause") {
+    if (e.state !== "running") throw new HttpError(409, "Exam is not running");
+    await db.prepare("UPDATE exams SET state = 'paused', paused_at = ? WHERE id = ?").bind(now, e.id).run();
+    await logEvent(db, e.id, null, "exam_paused", "info", `⏸ ${e.title} paused`);
+  } else if (action === "resume") {
+    if (e.state !== "paused") throw new HttpError(409, "Exam is not paused");
+    await db.prepare("UPDATE exams SET state = 'running', paused_total_ms = paused_total_ms + ?, paused_at = NULL WHERE id = ?")
+      .bind(now - (e.paused_at ?? now), e.id).run();
+    await logEvent(db, e.id, null, "exam_resumed", "info", `▶️ ${e.title} resumed`);
+  } else if (action === "end") {
+    if (e.state === "ended") throw new HttpError(409, "Exam already ended");
+    if (e.state === "idle") throw new HttpError(409, "Exam has not started");
+    const pausedExtra = e.state === "paused" ? now - (e.paused_at ?? now) : 0;
+    await db.prepare("UPDATE exams SET state = 'ended', ended_at = ?, paused_at = NULL, paused_total_ms = paused_total_ms + ? WHERE id = ?")
+      .bind(now, pausedExtra, e.id).run();
+    await logEvent(db, e.id, null, "exam_ended", "info", `⏹ ${e.title} ended by admin`);
+    const ended = (await getExam(db, e.id))!;
+    await sweepExam(db, ended, now);
+  }
+  return json({ ok: true });
+}
+
+async function startAll(env: Env) {
+  const { results } = await env.DB.prepare("SELECT * FROM exams WHERE enabled = 1 AND state IN ('idle','paused')").all<ExamRow>();
+  const started: string[] = [];
+  const skipped: string[] = [];
+  const now = Date.now();
+  for (const e of results) {
+    try {
+      if (e.state === "paused") await control2(env.DB, e, "resume", now);
+      else await startExam(env.DB, e, now);
+      started.push(e.title);
+    } catch (err: any) {
+      skipped.push(`${e.title}: ${err.message}`);
+    }
+  }
+  return json({ ok: true, started, skipped });
+}
+
+async function regeneratePin(env: Env, id: number) {
+  await mustExam(env, id);
+  const pin = randomPin();
+  await env.DB.prepare("UPDATE exams SET pin = ? WHERE id = ?").bind(pin, id).run();
+  return json({ pin });
+}
+
+// ---------- live monitoring ----------
+
+async function examCounts(env: Env, e: ExamRow) {
+  const c = await env.DB.prepare(
+    `SELECT COUNT(*) AS joined,
+            SUM(status = 'submitted') AS submitted,
+            SUM(status = 'active' AND (locked = 1 OR violations > 0)) AS flagged,
+            SUM(status = 'active') AS active
+     FROM attempts WHERE exam_id = ?`
+  ).bind(e.id).first<{ joined: number; submitted: number | null; flagged: number | null; active: number | null }>();
+  const total = e.list_id
+    ? (await env.DB.prepare("SELECT COUNT(*) AS n FROM list_students WHERE list_id = ?").bind(e.list_id).first<{ n: number }>())?.n || 0
+    : 0;
+  return { total, joined: c?.joined || 0, submitted: c?.submitted || 0, flagged: c?.flagged || 0, active: c?.active || 0 };
+}
+
+async function overview(env: Env) {
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM exams WHERE enabled = 1 OR state IN ('running','paused') ORDER BY created_at, id"
+  ).all<ExamRow>();
+  const cards = [];
+  for (let e of results) {
+    e = await sweepExam(env.DB, e);
+    cards.push({ ...examSummary(e), ...(await examCounts(env, e)) });
+  }
+  return json({ exams: cards });
+}
+
+async function monitor(env: Env, id: number, url: URL) {
+  let e = await mustExam(env, id);
+  e = await sweepExam(env.DB, e);
+  const now = Date.now();
+  const since = Number(url.searchParams.get("since") || 0);
+  const { results: rows } = await env.DB.prepare(
+    `SELECT s.id AS sid, s.name, s.student_code AS code,
+            a.id AS aid, a.status, a.locked, a.violations, a.strikes, a.extra_ms, a.score, a.max_score,
+            a.last_seen, a.submitted_at, a.submit_reason,
+            (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id AND x.choice IS NOT NULL) AS answered
+     FROM list_students s
+     LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
+     WHERE s.list_id = ? ORDER BY s.position`
+  ).bind(id, e.list_id ?? -1).all<any>();
+  const qcount = (await env.DB.prepare("SELECT COUNT(*) AS n FROM questions WHERE exam_id = ?").bind(id).first<{ n: number }>())?.n || 0;
+  const students = rows.map((r) => {
+    let status = "not_joined";
+    if (r.aid) {
+      if (r.status === "submitted") status = "submitted";
+      else if (r.locked) status = "locked";
+      else if (e.state === "idle") status = "waiting";
+      else status = r.violations > 0 ? "flagged" : "answering";
+    }
+    return {
+      studentId: r.sid, name: r.name, code: r.code, attemptId: r.aid, status,
+      violations: r.violations || 0, strikes: r.strikes || 0, extraMin: Math.round((r.extra_ms || 0) / 60000),
+      answered: r.answered || 0, score: r.score, maxScore: r.max_score, lastSeen: r.last_seen,
+      submittedAt: r.submitted_at, submitReason: r.submit_reason,
+      remainingMs: r.aid && r.status === "active" ? Math.max(0, attemptRemaining(e, { extra_ms: r.extra_ms })) : null,
+    };
+  });
+  const { results: events } = since
+    ? await env.DB.prepare("SELECT id, kind, level, message, created_at FROM events WHERE exam_id = ? AND id > ? ORDER BY id DESC LIMIT 200").bind(id, since).all()
+    : await env.DB.prepare("SELECT id, kind, level, message, created_at FROM events WHERE exam_id = ? ORDER BY id DESC LIMIT 100").bind(id).all();
+  return json({ exam: examSummary(e), counts: await examCounts(env, e), questionCount: qcount, students, events, now });
+}
+
+async function attemptAction(req: Request, env: Env, attemptId: number, action: string) {
+  const db = env.DB;
+  const a = await db.prepare("SELECT * FROM attempts WHERE id = ?").bind(attemptId).first<any>();
+  if (!a) throw new HttpError(404, "Attempt not found");
+  const e = (await getExam(db, a.exam_id))!;
+  switch (action) {
+    case "lock":
+      await db.prepare("UPDATE attempts SET locked = 1 WHERE id = ?").bind(a.id).run();
+      await logEvent(db, e.id, a.id, "locked", "alert", `🔒 ${e.title} – ${a.student_name} locked by admin`);
+      break;
+    case "unlock":
+      await db.prepare("UPDATE attempts SET locked = 0, strikes = 0 WHERE id = ?").bind(a.id).run();
+      await logEvent(db, e.id, a.id, "unlocked", "info", `🔓 ${e.title} – ${a.student_name} unlocked by admin`);
+      break;
+    case "extra": {
+      const b = await readJson(req);
+      const minutes = int(b.minutes, 1, 240, "Minutes");
+      if (a.status !== "active") throw new HttpError(409, "This student has already submitted");
+      if (e.state === "ended") throw new HttpError(409, "The exam has ended");
+      await db.prepare("UPDATE attempts SET extra_ms = extra_ms + ? WHERE id = ?").bind(minutes * 60_000, a.id).run();
+      await logEvent(db, e.id, a.id, "extra_time", "info", `⏱ ${e.title} – ${a.student_name} got +${minutes} min`);
+      break;
+    }
+    case "reset":
+      await db.batch([
+        db.prepare("DELETE FROM answers WHERE attempt_id = ?").bind(a.id),
+        db.prepare("DELETE FROM attempts WHERE id = ?").bind(a.id),
+      ]);
+      await logEvent(db, e.id, null, "reset", "info", `♻️ ${e.title} – ${a.student_name} was reset (name freed)`);
+      break;
+    case "submit":
+      if (a.status !== "active") throw new HttpError(409, "Already submitted");
+      await finalizeAttempt(db, e, a, "exam_ended");
+      break;
+    default:
+      throw new HttpError(400, "Unknown action");
+  }
+  return json({ ok: true });
+}
+
+async function results(env: Env, id: number) {
+  let e = await mustExam(env, id);
+  e = await sweepExam(env.DB, e);
+  const { results: qs } = await env.DB.prepare("SELECT id, position, text, options, correct FROM questions WHERE exam_id = ? ORDER BY position")
+    .bind(id).all<any>();
+  const { results: rows } = await env.DB.prepare(
+    `SELECT s.name, s.student_code AS code, a.id AS aid, a.status, a.score, a.max_score, a.violations,
+            a.joined_at, a.submitted_at, a.submit_reason, a.extra_ms
+     FROM list_students s LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
+     WHERE s.list_id = ? ORDER BY s.position`
+  ).bind(id, e.list_id ?? -1).all<any>();
+  const { results: ans } = await env.DB.prepare(
+    "SELECT x.attempt_id, x.question_id, x.choice FROM answers x JOIN attempts a ON a.id = x.attempt_id WHERE a.exam_id = ?"
+  ).bind(id).all<{ attempt_id: number; question_id: number; choice: number | null }>();
+  const byAttempt = new Map<number, Map<number, number | null>>();
+  for (const r of ans) {
+    if (!byAttempt.has(r.attempt_id)) byAttempt.set(r.attempt_id, new Map());
+    byAttempt.get(r.attempt_id)!.set(r.question_id, r.choice);
+  }
+  const letters = "ABCDEF";
+  return json({
+    exam: examSummary(e),
+    questions: qs.map((q) => ({ n: q.position + 1, text: q.text, correct: letters[q.correct] })),
+    rows: rows.map((r) => ({
+      name: r.name, code: r.code,
+      status: !r.aid ? "absent" : r.status === "submitted" ? "submitted" : "in progress",
+      score: r.score, maxScore: r.max_score, violations: r.violations ?? 0,
+      joinedAt: r.joined_at, submittedAt: r.submitted_at, submitReason: r.submit_reason,
+      extraMin: r.extra_ms ? Math.round(r.extra_ms / 60000) : 0,
+      answers: qs.map((q) => {
+        const c = r.aid ? byAttempt.get(r.aid)?.get(q.id) : undefined;
+        return c === undefined || c === null ? "" : letters[c];
+      }),
+    })),
+  });
+}
+
+// ---------- student lists ----------
+
+async function lists(env: Env) {
+  const { results } = await env.DB.prepare(
+    `SELECT l.id, l.name, l.created_at, (SELECT COUNT(*) FROM list_students s WHERE s.list_id = l.id) AS count,
+            (SELECT GROUP_CONCAT(title, ', ') FROM exams e WHERE e.list_id = l.id) AS used_by
+     FROM student_lists l ORDER BY l.created_at DESC, l.id DESC`
+  ).all();
+  return json({ lists: results });
+}
+
+function validateStudents(input: unknown) {
+  if (!Array.isArray(input) || !input.length) throw new HttpError(400, "The list has no students");
+  if (input.length > 2000) throw new HttpError(400, "Too many students (max 2000)");
+  const seen = new Set<string>();
+  return input.map((s: any, i: number) => {
+    const name = str(s?.name, 200, `Row ${i + 1} name`).normalize("NFC");
+    const code = s?.code ? String(s.code).trim().slice(0, 64) || null : null;
+    const key = `${name.toLowerCase()}|${code || ""}`;
+    if (seen.has(key)) throw new HttpError(400, `Duplicate student: ${name}${code ? ` (${code})` : ""}`);
+    seen.add(key);
+    return { name, code };
+  });
+}
+
+async function createList(req: Request, env: Env) {
+  const b = await readJson(req);
+  const name = str(b.name, 200, "List name");
+  const students = validateStudents(b.students);
+  const res = await env.DB.prepare("INSERT INTO student_lists (name, created_at) VALUES (?, ?)").bind(name, Date.now()).run();
+  const id = res.meta.last_row_id;
+  await env.DB.batch(
+    students.map((s, i) =>
+      env.DB.prepare("INSERT INTO list_students (list_id, name, student_code, position) VALUES (?, ?, ?, ?)").bind(id, s.name, s.code, i)
+    )
+  );
+  return json({ id, count: students.length });
+}
+
+async function getList(env: Env, id: number) {
+  const l = await env.DB.prepare("SELECT id, name FROM student_lists WHERE id = ?").bind(id).first();
+  if (!l) throw new HttpError(404, "List not found");
+  const { results } = await env.DB.prepare("SELECT id, name, student_code AS code FROM list_students WHERE list_id = ? ORDER BY position").bind(id).all();
+  return json({ list: l, students: results });
+}
+
+async function deleteList(env: Env, id: number) {
+  const inUse = await env.DB.prepare(
+    "SELECT 1 FROM attempts a JOIN list_students s ON s.id = a.list_student_id WHERE s.list_id = ? LIMIT 1"
+  ).bind(id).first();
+  if (inUse) throw new HttpError(409, "Students from this list have exam attempts. Reset or delete those exams first.");
+  await env.DB.prepare("DELETE FROM student_lists WHERE id = ?").bind(id).run();
+  return json({ ok: true });
+}
+
+// ---------- screens ----------
+
+async function screens(env: Env) {
+  const { results } = await env.DB.prepare("SELECT * FROM screens ORDER BY name").all<any>();
+  return json({
+    screens: results.map((s) => ({ ...s, exam_ids: JSON.parse(s.exam_ids), online: s.last_seen && Date.now() - s.last_seen < 20_000 })),
+  });
+}
+
+async function updateScreen(req: Request, env: Env, id: number) {
+  const b = await readJson(req);
+  const mode = String(b.mode);
+  if (!["blank", "single", "split", "rotate"].includes(mode)) throw new HttpError(400, "Bad mode");
+  if (!Array.isArray(b.examIds) || b.examIds.length > 12) throw new HttpError(400, "Bad exam selection");
+  const ids = b.examIds.map((x: unknown) => int(x, 1, 1e12, "examId"));
+  if (mode === "single" && ids.length > 1) throw new HttpError(400, "Full-screen layout shows one exam. Use split or rotate for several.");
+  if (mode === "split" && ids.length > 4) throw new HttpError(400, "Split layout shows up to 4 exams");
+  const rotate = int(b.rotateSec ?? 15, 5, 600, "Rotate seconds");
+  const res = await env.DB.prepare("UPDATE screens SET mode = ?, exam_ids = ?, rotate_sec = ? WHERE id = ?")
+    .bind(mode, JSON.stringify(ids), rotate, id).run();
+  if (!res.meta.changes) throw new HttpError(404, "Screen not found");
+  return json({ ok: true });
+}
+
+// ---------- router ----------
+
+export async function handleAdmin(req: Request, env: Env, path: string, url: URL): Promise<Response> {
+  const m = req.method;
+  if (m === "POST" && path === "login") return login(req, env);
+  if (m === "POST" && path === "logout") return logout(req, env);
+
+  const admin = await currentAdmin(req, env);
+  if (!admin) throw new HttpError(401, "Please log in", "unauthorized");
+
+  const seg = path.split("/");
+  const id = seg[1] ? Number(seg[1]) : NaN;
+
+  if (m === "GET" && path === "me") return json({ username: admin.username });
+  if (m === "POST" && path === "password") return changePassword(req, env, admin);
+  if (m === "GET" && path === "overview") return overview(env);
+  if (m === "POST" && path === "start-all") return startAll(env);
+
+  if (seg[0] === "exams") {
+    if (seg.length === 1) {
+      if (m === "GET") return listExams(env);
+      if (m === "POST") return createExam(req, env);
+    } else if (Number.isInteger(id)) {
+      const sub = seg[2] || "";
+      if (!sub && m === "GET") return getExamDetail(env, id);
+      if (!sub && m === "PUT") return updateExam(req, env, id);
+      if (!sub && m === "DELETE") return deleteExam(env, id);
+      if (sub === "questions" && m === "PUT") return saveQuestions(req, env, id);
+      if (sub === "pin" && m === "POST") return regeneratePin(env, id);
+      if (sub === "control" && m === "POST") return control(req, env, id);
+      if (sub === "monitor" && m === "GET") return monitor(env, id, url);
+      if (sub === "results" && m === "GET") return results(env, id);
+    }
+  }
+  if (seg[0] === "attempts" && Number.isInteger(id) && seg[2] && m === "POST") return attemptAction(req, env, id, seg[2]);
+  if (seg[0] === "lists") {
+    if (seg.length === 1 && m === "GET") return lists(env);
+    if (seg.length === 1 && m === "POST") return createList(req, env);
+    if (Number.isInteger(id) && m === "GET") return getList(env, id);
+    if (Number.isInteger(id) && m === "DELETE") return deleteList(env, id);
+  }
+  if (seg[0] === "screens") {
+    if (seg.length === 1 && m === "GET") return screens(env);
+    if (Number.isInteger(id) && m === "PUT") return updateScreen(req, env, id);
+    if (Number.isInteger(id) && m === "DELETE") {
+      await env.DB.prepare("DELETE FROM screens WHERE id = ?").bind(id).run();
+      return json({ ok: true });
+    }
+  }
+  throw new HttpError(404, "Not found");
+}
+

@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local development.
+# In production set it as a secret instead:  npx wrangler secret put ADMIN_PASSWORD
+# The admin account is created from these values on the FIRST login only;
+# after that, change the password from Admin → Settings.
+ADMIN_PASSWORD=admin

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Exam Protector · Scoreboard</title>
+  <link rel="stylesheet" href="/board/board.css">
+</head>
+<body>
+  <div id="reg" class="reg hidden">
+    <form id="reg-form">
+      <h1>Name this screen</h1>
+      <p>The admin picks what each named screen shows.</p>
+      <div class="quick" id="quick"></div>
+      <input id="reg-name" maxlength="60" placeholder="e.g. Screen A" dir="auto" required>
+      <p class="err" id="reg-err"></p>
+      <button>Register screen</button>
+    </form>
+  </div>
+  <div id="board" class="board hidden"></div>
+  <div id="foot" class="foot hidden"><span id="foot-name"></span> · <span id="foot-net">live</span> · <button id="rename">change name</button> · <button id="fs">fullscreen</button></div>
+  <script src="/common.js"></script>
+  <script src="/board/board.js"></script>
+</body>
+</html>

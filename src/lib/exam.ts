@@ -1,0 +1,162 @@
+import { ordinal } from "./util";
+
+export interface ExamRow {
+  id: number;
+  title: string;
+  duration_min: number;
+  pin: string;
+  enabled: number;
+  state: "idle" | "running" | "paused" | "ended";
+  started_at: number | null;
+  paused_at: number | null;
+  paused_total_ms: number;
+  ended_at: number | null;
+  list_id: number | null;
+  board_visible: number;
+  board_name_mode: "full" | "short" | "id";
+  created_at: number;
+}
+
+export interface AttemptRow {
+  id: number;
+  exam_id: number;
+  list_student_id: number;
+  student_name: string;
+  student_code: string | null;
+  device_hash: string;
+  status: "active" | "submitted";
+  locked: number;
+  violations: number;
+  strikes: number;
+  extra_ms: number;
+  q_order: string;
+  opt_orders: string;
+  score: number | null;
+  max_score: number | null;
+  joined_at: number;
+  last_seen: number | null;
+  submitted_at: number | null;
+  submit_reason: string | null;
+}
+
+/** Answering grace: requests up to this late are still accepted (network latency). */
+export const GRACE_MS = 3000;
+export const MAX_STRIKES = 3;
+
+/** Milliseconds of exam time used so far (excludes paused time). */
+export function examElapsed(e: ExamRow, now = Date.now()): number {
+  if (e.started_at == null) return 0;
+  const end = e.state === "paused" ? e.paused_at ?? now : e.state === "ended" ? e.ended_at ?? now : now;
+  return Math.max(0, end - e.started_at - (e.paused_total_ms || 0));
+}
+
+export function baseRemaining(e: ExamRow, now = Date.now()): number {
+  if (e.state === "idle") return e.duration_min * 60_000;
+  if (e.state === "ended") return 0;
+  return e.duration_min * 60_000 - examElapsed(e, now);
+}
+
+export function attemptRemaining(e: ExamRow, a: Pick<AttemptRow, "extra_ms">, now = Date.now()): number {
+  if (e.state === "idle") return e.duration_min * 60_000 + a.extra_ms;
+  if (e.state === "ended") return 0;
+  return e.duration_min * 60_000 + a.extra_ms - examElapsed(e, now);
+}
+
+export async function getExam(db: D1Database, id: number): Promise<ExamRow | null> {
+  return db.prepare("SELECT * FROM exams WHERE id = ?").bind(id).first<ExamRow>();
+}
+
+export async function logEvent(
+  db: D1Database,
+  examId: number,
+  attemptId: number | null,
+  kind: string,
+  level: "info" | "warn" | "alert",
+  message: string
+) {
+  await db
+    .prepare("INSERT INTO events (exam_id, attempt_id, kind, level, message, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(examId, attemptId, kind, level, message, Date.now())
+    .run();
+}
+
+/** Grade an attempt from the server-side answer key. */
+export async function grade(db: D1Database, examId: number, attemptId: number): Promise<{ score: number; max: number }> {
+  const { results } = await db
+    .prepare(
+      `SELECT q.correct, a.choice FROM questions q
+       LEFT JOIN answers a ON a.question_id = q.id AND a.attempt_id = ?
+       WHERE q.exam_id = ?`
+    )
+    .bind(attemptId, examId)
+    .all<{ correct: number; choice: number | null }>();
+  let score = 0;
+  for (const r of results) if (r.choice !== null && r.choice === r.correct) score++;
+  return { score, max: results.length };
+}
+
+/** Submit (grade + close) an attempt. Idempotent: does nothing if already submitted. */
+export async function finalizeAttempt(
+  db: D1Database,
+  exam: ExamRow,
+  attempt: Pick<AttemptRow, "id" | "student_name">,
+  reason: "student" | "time" | "exam_ended"
+): Promise<boolean> {
+  const { score, max } = await grade(db, exam.id, attempt.id);
+  const res = await db
+    .prepare(
+      `UPDATE attempts SET status = 'submitted', score = ?, max_score = ?, submitted_at = ?, submit_reason = ?
+       WHERE id = ? AND status = 'active'`
+    )
+    .bind(score, max, Date.now(), reason, attempt.id)
+    .run();
+  if (!res.meta.changes) return false;
+  const why = reason === "student" ? "submitted" : reason === "time" ? "was auto-submitted (time up)" : "was auto-submitted (exam ended)";
+  await logEvent(db, exam.id, attempt.id, "submitted", "info", `✅ ${exam.title} – ${attempt.student_name} ${why}`);
+  return true;
+}
+
+/**
+ * Bring an exam up to date: auto-submit attempts whose time has run out and
+ * end the exam once its time is up and nobody has extra time left.
+ * Called lazily from polling endpoints (no cron needed).
+ */
+export async function sweepExam(db: D1Database, exam: ExamRow, now = Date.now()): Promise<ExamRow> {
+  if (exam.state !== "running" && exam.state !== "ended") return exam;
+  const { results: active } = await db
+    .prepare("SELECT id, student_name, extra_ms FROM attempts WHERE exam_id = ? AND status = 'active'")
+    .bind(exam.id)
+    .all<{ id: number; student_name: string; extra_ms: number }>();
+
+  if (exam.state === "ended") {
+    for (const a of active) await finalizeAttempt(db, exam, a, "exam_ended");
+    return exam;
+  }
+
+  let stillRunning = 0;
+  for (const a of active) {
+    if (attemptRemaining(exam, a, now) <= -GRACE_MS) await finalizeAttempt(db, exam, a, "time");
+    else stillRunning++; // time left, or still inside the grace window
+  }
+  if (baseRemaining(exam, now) <= -GRACE_MS && stillRunning === 0) {
+    const res = await db
+      .prepare("UPDATE exams SET state = 'ended', ended_at = ? WHERE id = ? AND state = 'running'")
+      .bind(now, exam.id)
+      .run();
+    if (res.meta.changes) {
+      await logEvent(db, exam.id, null, "exam_ended", "info", `⏹ ${exam.title} ended (time up)`);
+      return { ...exam, state: "ended", ended_at: now };
+    }
+  }
+  return exam;
+}
+
+export const VIOLATION_TEXT: Record<string, string> = {
+  tab_hidden: "left the exam tab",
+  window_blur: "switched to another window/app",
+  fullscreen_exit: "exited fullscreen",
+};
+
+export function violationMessage(examTitle: string, name: string, kind: string, count: number): string {
+  return `⚠️ ${examTitle} – ${name} ${VIOLATION_TEXT[kind] || kind} (${ordinal(count)} time)`;
+}

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f5eff">
+  <title>Exam Protector</title>
+  <link rel="stylesheet" href="/common.css">
+  <link rel="stylesheet" href="/student.css">
+</head>
+<body>
+  <main id="app" aria-live="polite">
+    <div class="center-screen"><p class="muted">Loading…</p></div>
+  </main>
+
+  <!-- Overlays (shown over the exam screen) -->
+  <div id="overlay" class="overlay hidden" role="alertdialog" aria-modal="true">
+    <div class="overlay-box">
+      <div id="overlay-icon" class="overlay-icon">⚠️</div>
+      <h2 id="overlay-title"></h2>
+      <p id="overlay-text"></p>
+      <button id="overlay-btn" class="btn primary block hidden"></button>
+    </div>
+  </div>
+
+  <div id="net" class="net hidden">Connection lost — your answers will be saved when it returns…</div>
+
+  <script src="/common.js"></script>
+  <script src="/student.js"></script>
+</body>
+</html>

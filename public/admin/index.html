@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Exam Protector · Admin</title>
+  <link rel="stylesheet" href="/common.css">
+  <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+  <section id="login" class="login hidden">
+    <form id="login-form" class="card">
+      <div class="brand"><span class="brand-mark">✓</span> Exam Protector</div>
+      <h1>Admin sign in</h1>
+      <div class="field"><label for="u">Username</label><input id="u" autocomplete="username" required></div>
+      <div class="field"><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required></div>
+      <p class="error" id="login-err"></p>
+      <button class="btn primary block">Sign in</button>
+    </form>
+  </section>
+
+  <div id="shell" class="hidden">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">✓</span> <span>Exam Protector</span></div>
+      <nav id="nav">
+        <a href="#/overview" data-nav="overview">Overview</a>
+        <a href="#/exams" data-nav="exams">Exams</a>
+        <a href="#/lists" data-nav="lists">Student lists</a>
+        <a href="#/screens" data-nav="screens">Scoreboard</a>
+        <a href="#/settings" data-nav="settings">Settings</a>
+      </nav>
+      <button class="btn sm" id="logout">Sign out</button>
+    </header>
+    <main id="view"></main>
+  </div>
+
+  <dialog id="dlg"><div id="dlg-body"></div></dialog>
+
+  <script src="/vendor/xlsx.mini.min.js"></script>
+  <script src="/common.js"></script>
+  <script src="/admin/admin.js"></script>
+</body>
+</html>
