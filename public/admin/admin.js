@@ -558,6 +558,7 @@
     let lastEventId = 0;
     let events = [];
     let firstLoad = true;
+    let alertGroup = ""; // "" = all groups
     $view.innerHTML = `<div class="page-head"><a class="crumb" href="#/overview">‹ Overview</a><h1 id="mt" dir="auto">Live monitor</h1><span id="mst"></span>
         <span class="spacer"></span><span class="clock" id="mclock" data-ms="">--:--</span></div>
       <div class="row" id="mctl" style="margin-bottom:14px"></div>
@@ -566,7 +567,9 @@
         <div class="table-wrap"><table>
           <thead><tr><th>Student</th><th>Group</th><th>Status</th><th>Answered</th><th>Warnings</th><th>Time left</th><th>Actions</th></tr></thead>
           <tbody id="mrows"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody></table></div>
-        <section class="card"><h2>Alerts</h2><div class="feed" id="feed"><p class="muted">No alerts yet.</p></div></section>
+        <section class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px"><h2 style="margin:0">Alerts</h2>
+          <select id="fgrp" aria-label="Filter alerts by group" hidden><option value="">All groups</option></select></div>
+          <div class="feed" id="feed"><p class="muted">No alerts yet.</p></div></section>
       </div>`;
 
     const statusBadge = (s) => ({
@@ -624,15 +627,36 @@
       }).join("") : `<tr><td colspan="7" class="empty">No student list linked to this exam.</td></tr>`;
       document.querySelectorAll("#mrows [data-x]").forEach((b) => (b.onclick = () => studentAction(b.dataset.x, b.dataset.id, b.dataset.name)));
 
+      // Group filter: one option per group linked to this exam (shown only when there are 2 or more).
+      const groups = [...new Set(d.students.map((s) => s.group).filter(Boolean))];
+      const sel = document.getElementById("fgrp");
+      if (sel.dataset.groups !== JSON.stringify(groups)) {
+        sel.dataset.groups = JSON.stringify(groups);
+        if (alertGroup && !groups.includes(alertGroup)) alertGroup = "";
+        sel.innerHTML = `<option value="">All groups</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
+        sel.value = alertGroup;
+        sel.hidden = groups.length < 2;
+      }
+
       if (d.events.length) {
         const fresh = d.events.slice().reverse();
         lastEventId = Math.max(lastEventId, ...fresh.map((x) => x.id));
         events = fresh.reverse().map((x) => ({ ...x, isNew: !firstLoad })).concat(events.map((x) => ({ ...x, isNew: false }))).slice(0, 300);
-        const feed = document.getElementById("feed");
-        feed.innerHTML = events.map((x) => `<div class="ev ${x.level} ${x.isNew ? "new" : ""}" dir="auto">${esc(x.message)}<time>${new Date(x.created_at).toLocaleTimeString()}</time></div>`).join("");
+        drawFeed();
       }
       firstLoad = false;
     };
+
+    // Exam-wide alerts (no group) are shown under every filter.
+    function drawFeed() {
+      const feed = document.getElementById("feed");
+      if (!feed) return;
+      const shown = alertGroup ? events.filter((x) => !x.grp || x.grp === alertGroup) : events;
+      feed.innerHTML = shown.length
+        ? shown.map((x) => `<div class="ev ${x.level} ${x.isNew ? "new" : ""}" dir="auto">${esc(x.message)}<time>${new Date(x.created_at).toLocaleTimeString()}</time></div>`).join("")
+        : `<p class="muted">${events.length ? "No alerts for this group." : "No alerts yet."}</p>`;
+    }
+    document.getElementById("fgrp").onchange = (ev) => { alertGroup = ev.target.value; drawFeed(); };
 
     async function studentAction(x, attemptId, name) {
       if (x === "reset" && !confirm(`Reset ${name}? Their attempt and answers are deleted and the name becomes free to pick again.`)) return;

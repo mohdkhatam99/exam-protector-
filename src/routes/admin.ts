@@ -426,9 +426,16 @@ async function monitor(env: Env, id: number, url: URL) {
       remainingMs: r.aid && r.status === "active" ? Math.max(0, attemptRemaining(e, { extra_ms: r.extra_ms })) : null,
     };
   });
+  // Each alert carries the group (student list) of the student it is about, for the group filter.
+  // Exam-wide alerts (exam started, paused…) and alerts of reset attempts have no group.
+  const EVENT_COLS = `SELECT ev.id, ev.kind, ev.level, ev.message, ev.created_at, l.name AS grp
+     FROM events ev
+     LEFT JOIN attempts a ON a.id = ev.attempt_id
+     LEFT JOIN list_students s ON s.id = a.list_student_id
+     LEFT JOIN student_lists l ON l.id = s.list_id`;
   const { results: events } = since
-    ? await env.DB.prepare("SELECT id, kind, level, message, created_at FROM events WHERE exam_id = ? AND id > ? ORDER BY id DESC LIMIT 200").bind(id, since).all()
-    : await env.DB.prepare("SELECT id, kind, level, message, created_at FROM events WHERE exam_id = ? ORDER BY id DESC LIMIT 100").bind(id).all();
+    ? await env.DB.prepare(`${EVENT_COLS} WHERE ev.exam_id = ? AND ev.id > ? ORDER BY ev.id DESC LIMIT 200`).bind(id, since).all()
+    : await env.DB.prepare(`${EVENT_COLS} WHERE ev.exam_id = ? ORDER BY ev.id DESC LIMIT 100`).bind(id).all();
   return json({ exam: examSummary(e), counts: await examCounts(env, e), questionCount: perStudent(e, qcount), students, events, now });
 }
 
