@@ -1,3 +1,4 @@
+import type { Database } from "./db";
 import { ordinal } from "./util";
 
 export interface ExamRow {
@@ -62,12 +63,12 @@ export function attemptRemaining(e: ExamRow, a: Pick<AttemptRow, "extra_ms">, no
   return e.duration_min * 60_000 + a.extra_ms - examElapsed(e, now);
 }
 
-export async function getExam(db: D1Database, id: number): Promise<ExamRow | null> {
+export async function getExam(db: Database, id: number): Promise<ExamRow | null> {
   return db.prepare("SELECT * FROM exams WHERE id = ?").bind(id).first<ExamRow>();
 }
 
 export async function logEvent(
-  db: D1Database,
+  db: Database,
   examId: number,
   attemptId: number | null,
   kind: string,
@@ -81,12 +82,12 @@ export async function logEvent(
 }
 
 /** Grade an attempt from the server-side answer key, over the questions this student was given. */
-export async function grade(db: D1Database, examId: number, attemptId: number): Promise<{ score: number; max: number }> {
+export async function grade(db: Database, examId: number, attemptId: number): Promise<{ score: number; max: number }> {
   const { results } = await db
     .prepare(
       `SELECT q.correct, a.choice FROM attempts t
-       JOIN json_each(t.q_order) j
-       JOIN questions q ON q.id = j.value AND q.exam_id = ?
+       CROSS JOIN LATERAL jsonb_array_elements_text(t.q_order::jsonb) AS j(value)
+       JOIN questions q ON q.id = j.value::bigint AND q.exam_id = ?
        LEFT JOIN answers a ON a.question_id = q.id AND a.attempt_id = t.id
        WHERE t.id = ?`
     )
@@ -127,7 +128,7 @@ export function keepOptionOrder(options: string[]): boolean {
 
 /** Submit (grade + close) an attempt. Idempotent: does nothing if already submitted. */
 export async function finalizeAttempt(
-  db: D1Database,
+  db: Database,
   exam: ExamRow,
   attempt: Pick<AttemptRow, "id" | "student_name">,
   reason: "student" | "time" | "exam_ended"
@@ -151,7 +152,7 @@ export async function finalizeAttempt(
  * end the exam once its time is up and nobody has extra time left.
  * Called lazily from polling endpoints (no cron needed).
  */
-export async function sweepExam(db: D1Database, exam: ExamRow, now = Date.now()): Promise<ExamRow> {
+export async function sweepExam(db: Database, exam: ExamRow, now = Date.now()): Promise<ExamRow> {
   if (exam.state !== "running" && exam.state !== "ended") return exam;
   const { results: active } = await db
     .prepare("SELECT id, student_name, extra_ms FROM attempts WHERE exam_id = ? AND status = 'active'")
@@ -192,7 +193,7 @@ export function violationMessage(examTitle: string, name: string, kind: string, 
 }
 
 /** Student lists linked to an exam (an exam can take several lists, e.g. one per group). */
-export async function examListIds(db: D1Database, examId: number): Promise<number[]> {
+export async function examListIds(db: Database, examId: number): Promise<number[]> {
   const { results } = await db.prepare("SELECT list_id FROM exam_lists WHERE exam_id = ? ORDER BY list_id").bind(examId).all<{ list_id: number }>();
   return results.map((r) => r.list_id);
 }

@@ -4,8 +4,9 @@ import { handleAdmin } from "./routes/admin";
 import { handleBoard } from "./routes/board";
 import { serveStatic } from "./static";
 
-export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+/** Handles one request: site files, or the JSON API under /api/. */
+export async function handle(req: Request, env: Env): Promise<Response> {
+  {
     const url = new URL(req.url);
     if (!url.pathname.startsWith("/api/")) return serveStatic(req, url);
 
@@ -26,5 +27,5 @@ export default {
       console.error(err);
       return json({ error: "Server error. Please try again.", code: "server_error" }, 500);
     }
-  },
-} satisfies ExportedHandler<Env>;
+  }
+}

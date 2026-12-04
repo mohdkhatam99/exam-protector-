@@ -14,6 +14,6 @@ export default defineConfig({
     command: "./scripts/e2e-server.sh",
     url: "http://localhost:8788/api/student/state",
     timeout: 120_000,
-    reuseExistingServer: false,
+    reuseExistingServer: !!process.env.E2E_REUSE,
   },
 });

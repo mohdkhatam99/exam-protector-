@@ -2,6 +2,7 @@ import {
   Env, HttpError, json, readJson, getCookie, cookie, randomToken, sha256, hashPassword, verifyPassword,
   randomPin, clientIp, rateLimited, rateHit, str, int,
 } from "../lib/util";
+import type { Database } from "../lib/db";
 import {
   ExamRow, getExam, sweepExam, baseRemaining, attemptRemaining, finalizeAttempt, logEvent, examListIds, IN_EXAM_LISTS, perStudent,
 } from "../lib/exam";
@@ -15,7 +16,7 @@ async function ensureSeedAdmin(env: Env) {
   const any = await env.DB.prepare("SELECT 1 FROM admins LIMIT 1").first();
   if (any) return;
   if (!env.ADMIN_USERNAME || !env.ADMIN_PASSWORD) return;
-  await env.DB.prepare("INSERT OR IGNORE INTO admins (username, password_hash, created_at) VALUES (?, ?, ?)")
+  await env.DB.prepare("INSERT INTO admins (username, password_hash, created_at) VALUES (?, ?, ?) ON CONFLICT (username) DO NOTHING")
     .bind(env.ADMIN_USERNAME, await hashPassword(env.ADMIN_PASSWORD), Date.now())
     .run();
 }
@@ -135,8 +136,8 @@ async function hasAttempts(env: Env, examId: number) {
 async function listExams(env: Env) {
   const { results } = await env.DB.prepare(
     `SELECT e.*, (SELECT COUNT(*) FROM questions q WHERE q.exam_id = e.id) AS qcount,
-            (SELECT GROUP_CONCAT(l.name, ' · ') FROM exam_lists x JOIN student_lists l ON l.id = x.list_id WHERE x.exam_id = e.id) AS list_names,
-            (SELECT GROUP_CONCAT(x.list_id) FROM exam_lists x WHERE x.exam_id = e.id) AS list_ids
+            (SELECT string_agg(l.name, ' · ' ORDER BY l.name) FROM exam_lists x JOIN student_lists l ON l.id = x.list_id WHERE x.exam_id = e.id) AS list_names,
+            (SELECT string_agg(x.list_id::text, ',') FROM exam_lists x WHERE x.exam_id = e.id) AS list_ids
      FROM exams e ORDER BY e.created_at DESC, e.id DESC`
   ).all<ExamRow & { qcount: number; list_names: string | null; list_ids: string | null }>();
   return json({
@@ -152,15 +153,13 @@ async function createExam(req: Request, env: Env) {
   const title = str(b.title, 200, "Title");
   const duration = int(b.durationMin, 1, 600, "Time limit");
   const listIds = await parseListIds(env, b.listIds);
-  // One transaction: the exam and its list links are created together or not at all.
-  const [res] = await env.DB.batch([
-    env.DB.prepare("INSERT INTO exams (title, duration_min, pin, created_at) VALUES (?, ?, ?, ?)")
-      .bind(title, duration, randomPin(), Date.now()),
-    // The batch is one transaction and D1 runs writes one at a time, so MAX(id) is the exam just inserted.
-    env.DB.prepare("INSERT INTO exam_lists (exam_id, list_id) SELECT (SELECT MAX(id) FROM exams), value FROM json_each(?)")
-      .bind(JSON.stringify(listIds)),
-  ]);
-  return json({ id: res.meta.last_row_id });
+  // One statement: the exam and its list links are created together or not at all.
+  const row = await env.DB.prepare(
+    `WITH e AS (INSERT INTO exams (title, duration_min, pin, created_at) VALUES (?, ?, ?, ?) RETURNING id),
+          l AS (INSERT INTO exam_lists (exam_id, list_id) SELECT e.id, v::bigint FROM e, jsonb_array_elements_text(?::jsonb) AS v)
+     SELECT id FROM e`
+  ).bind(title, duration, randomPin(), Date.now(), JSON.stringify(listIds)).first<{ id: number }>();
+  return json({ id: row!.id });
 }
 
 /** Copy an exam (settings, question bank, linked lists) under a new PIN, switched off and not started. */
@@ -168,19 +167,19 @@ async function duplicateExam(env: Env, id: number) {
   const e = await mustExam(env, id);
   const db = env.DB;
   const title = (e.title + " (copy)").slice(0, 200);
-  const [res] = await db.batch([
-    db.prepare(
-      `INSERT INTO exams (title, duration_min, pin, enabled, board_visible, board_name_mode, question_count, created_at)
-       SELECT ?, duration_min, ?, 0, board_visible, board_name_mode, question_count, ? FROM exams WHERE id = ?`
-    ).bind(title, randomPin(), Date.now(), id),
-    // Same batch = one transaction, so MAX(id) is the copy just inserted.
-    db.prepare(
-      `INSERT INTO questions (exam_id, position, type, text, options, correct)
-       SELECT (SELECT MAX(id) FROM exams), position, type, text, options, correct FROM questions WHERE exam_id = ? ORDER BY position`
-    ).bind(id),
-    db.prepare("INSERT INTO exam_lists (exam_id, list_id) SELECT (SELECT MAX(id) FROM exams), list_id FROM exam_lists WHERE exam_id = ?").bind(id),
-  ]);
-  return json({ id: res.meta.last_row_id, title });
+  // One statement: exam, questions and list links are copied together or not at all.
+  const row = await db.prepare(
+    `WITH e AS (
+       INSERT INTO exams (title, duration_min, pin, enabled, board_visible, board_name_mode, question_count, created_at)
+       SELECT ?1::text, duration_min, ?2::text, 0, board_visible, board_name_mode, question_count, ?3::bigint FROM exams WHERE id = ?4::bigint RETURNING id),
+     q AS (
+       INSERT INTO questions (exam_id, position, type, text, options, correct)
+       SELECT e.id, q.position, q.type, q.text, q.options, q.correct FROM e, questions q WHERE q.exam_id = ?4::bigint),
+     l AS (
+       INSERT INTO exam_lists (exam_id, list_id) SELECT e.id, x.list_id FROM e, exam_lists x WHERE x.exam_id = ?4::bigint)
+     SELECT id FROM e`
+  ).bind(title, randomPin(), Date.now(), id).first<{ id: number }>();
+  return json({ id: row!.id, title });
 }
 
 async function getExamDetail(env: Env, id: number) {
@@ -223,14 +222,17 @@ async function updateExam(req: Request, env: Env, id: number) {
       // Unlink lists that were unticked, but never one whose students already joined.
       // The check is part of the DELETE itself, so a student joining at the same moment can't slip through.
       env.DB.prepare(
-        `DELETE FROM exam_lists WHERE exam_id = ?1 AND list_id NOT IN (SELECT value FROM json_each(?2))
+        `DELETE FROM exam_lists WHERE exam_id = ?1 AND list_id NOT IN (SELECT v::bigint FROM jsonb_array_elements_text(?2::jsonb) AS v)
            AND NOT EXISTS (SELECT 1 FROM attempts a JOIN list_students s ON s.id = a.list_student_id
                            WHERE a.exam_id = ?1 AND s.list_id = exam_lists.list_id)`
       ).bind(id, wanted),
-      env.DB.prepare("INSERT OR IGNORE INTO exam_lists (exam_id, list_id) SELECT ?, value FROM json_each(?)").bind(id, wanted)
+      env.DB.prepare(
+        "INSERT INTO exam_lists (exam_id, list_id) SELECT ?, v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v ON CONFLICT DO NOTHING"
+      ).bind(id, wanted)
     );
   }
-  await env.DB.batch(stmts);
+  // Same lock as a student joining this exam, so a join and an unlink can't interleave.
+  await env.DB.batch(stmts, { lock: `exam:${id}` });
   if (listIds) {
     const kept = (await examListIds(env.DB, id)).filter((l) => !listIds.includes(l));
     if (kept.length)
@@ -308,7 +310,7 @@ async function control(req: Request, env: Env, id: number) {
   return json({ ok: true });
 }
 
-async function startExam(db: D1Database, e: ExamRow, now: number) {
+async function startExam(db: Database, e: ExamRow, now: number) {
   const q = await db.prepare("SELECT COUNT(*) AS n FROM questions WHERE exam_id = ?").bind(e.id).first<{ n: number }>();
   if (!q?.n) throw new HttpError(409, `“${e.title}” has no questions`);
   if (e.question_count && e.question_count > q.n)
@@ -319,7 +321,7 @@ async function startExam(db: D1Database, e: ExamRow, now: number) {
   await logEvent(db, e.id, null, "exam_started", "info", `▶️ ${e.title} started`);
 }
 
-async function control2(db: D1Database, e: ExamRow, action: string, now: number) {
+async function control2(db: Database, e: ExamRow, action: string, now: number) {
   if (action === "pause") {
     if (e.state !== "running") throw new HttpError(409, "Exam is not running");
     await db.prepare("UPDATE exams SET state = 'paused', paused_at = ? WHERE id = ?").bind(now, e.id).run();
@@ -371,9 +373,9 @@ async function regeneratePin(env: Env, id: number) {
 async function examCounts(env: Env, e: ExamRow) {
   const c = await env.DB.prepare(
     `SELECT COUNT(*) AS joined,
-            SUM(status = 'submitted') AS submitted,
-            SUM(status = 'active' AND (locked = 1 OR violations > 0)) AS flagged,
-            SUM(status = 'active') AS active
+            COUNT(*) FILTER (WHERE status = 'submitted') AS submitted,
+            COUNT(*) FILTER (WHERE status = 'active' AND (locked = 1 OR violations > 0)) AS flagged,
+            COUNT(*) FILTER (WHERE status = 'active') AS active
      FROM attempts WHERE exam_id = ?`
   ).bind(e.id).first<{ joined: number; submitted: number | null; flagged: number | null; active: number | null }>();
   const total =
@@ -516,7 +518,7 @@ async function results(env: Env, id: number) {
 async function lists(env: Env) {
   const { results } = await env.DB.prepare(
     `SELECT l.id, l.name, l.created_at, (SELECT COUNT(*) FROM list_students s WHERE s.list_id = l.id) AS count,
-            (SELECT GROUP_CONCAT(e.title, ', ') FROM exam_lists x JOIN exams e ON e.id = x.exam_id WHERE x.list_id = l.id) AS used_by
+            (SELECT string_agg(e.title, ', ' ORDER BY e.id) FROM exam_lists x JOIN exams e ON e.id = x.exam_id WHERE x.list_id = l.id) AS used_by
      FROM student_lists l ORDER BY l.created_at DESC, l.id DESC`
   ).all();
   return json({ lists: results });
@@ -540,13 +542,14 @@ async function createList(req: Request, env: Env) {
   const b = await readJson(req);
   const name = str(b.name, 200, "List name");
   const students = validateStudents(b.students);
-  const res = await env.DB.prepare("INSERT INTO student_lists (name, created_at) VALUES (?, ?)").bind(name, Date.now()).run();
-  const id = res.meta.last_row_id;
-  await env.DB.batch(
-    students.map((s, i) =>
-      env.DB.prepare("INSERT INTO list_students (list_id, name, student_code, position) VALUES (?, ?, ?, ?)").bind(id, s.name, s.code, i)
-    )
-  );
+  const row = await env.DB.prepare(
+    `WITH l AS (INSERT INTO student_lists (name, created_at) VALUES (?, ?) RETURNING id),
+          s AS (INSERT INTO list_students (list_id, name, student_code, position)
+                SELECT l.id, x.name, x.code, x.pos
+                FROM l, jsonb_to_recordset(?::jsonb) AS x(name text, code text, pos int))
+     SELECT id FROM l`
+  ).bind(name, Date.now(), JSON.stringify(students.map((st, pos) => ({ name: st.name, code: st.code, pos })))).first<{ id: number }>();
+  const id = row!.id;
   return json({ id, count: students.length });
 }
 

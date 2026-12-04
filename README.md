@@ -2,7 +2,7 @@
 
 Multiple-choice exams inside a physical exam hall. Students use their own phones or laptops, a proctor is in the hall, and a scoreboard monitor stands outside.
 
-Built on **Cloudflare Workers + D1** with a plain HTML/CSS/JS frontend.
+Built on **Node.js + PostgreSQL**, shipped as one Docker container, with a plain HTML/CSS/JS frontend.
 
 | URL | Who | What |
 |---|---|---|
@@ -14,57 +14,94 @@ The student site is in **Arabic** (right-to-left, Arabic messages and errors). T
 
 ---
 
-## 1. Local setup
+## 1. Deploy: Docker container + your PostgreSQL
 
-You need Node.js 20+.
+The stack is two pieces: this **web-server container**, and your **existing PostgreSQL server**. Students reach the container through a tunnel (e.g. Cloudflare Tunnel) or a reverse proxy.
 
+### 1.1 Prepare PostgreSQL (once)
+On the PostgreSQL server, as a superuser:
+```sql
+CREATE ROLE exam LOGIN PASSWORD 'a-long-random-password';
+CREATE DATABASE exam OWNER exam;
+```
+- The app creates and updates its own tables when it starts (`migrations/*.sql`, tracked in `schema_migrations`). No manual schema step.
+- If PostgreSQL is on the **same Linux machine** as Docker: in `postgresql.conf` set `listen_addresses` to include the Docker bridge (e.g. `'localhost,172.17.0.1'`), and in `pg_hba.conf` allow the Docker networks, e.g. `host exam exam 172.16.0.0/12 scram-sha-256`. Reload PostgreSQL. Use `host.docker.internal` as the host in `DATABASE_URL`.
+- If it is on **another machine**: allow this machine's IP in `pg_hba.conf` and open port 5432 between them only.
+- `max_connections` (default 100) must be above `PG_POOL_MAX` (default 20).
+
+### 1.2 Configure and start the container
 ```bash
-npm install
-cp .dev.vars.example .dev.vars      # sets ADMIN_PASSWORD for local dev (demo: admin)
-npm run db:reset                    # create local D1 database + demo data
-npm run dev                         # http://localhost:8787
+cp .env.example .env        # then edit: DATABASE_URL, PUBLIC_URL, ADMIN_PASSWORD
+docker compose up -d --build
+docker compose logs -f app  # "migration: applying 001_init.sql" then "listening"
+curl http://127.0.0.1:8080/healthz   # → ok
+```
+The container listens on `127.0.0.1:8080` of the host only. Nothing is exposed to the network until you put the tunnel in front.
+
+| Variable | Meaning |
+|---|---|
+| `DATABASE_URL` | `postgres://user:password@host:5432/db`. Add `?sslmode=require` if your server needs TLS. |
+| `PUBLIC_URL` | The exact address students use, e.g. `https://exam.yourschool.com`. **Required behind a tunnel.** The server uses it to check that requests come from your own site and to mark cookies `Secure`. |
+| `TRUST_PROXY` | `1` when a tunnel/proxy is in front: the client IP is read from `CF-Connecting-IP` / `X-Forwarded-For` (used for rate limits). |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | Create the first admin on the first login (only while there is no admin yet). |
+| `PG_POOL_MAX` | Database connections (default 20). |
+| `APP_PORT` | Host port (default 8080). |
+| `SEED_DEMO` | `1` loads the demo exams and lists on the first start of an empty database. Keep `0` in production. |
+
+### 1.3 Tunnel
+- **Cloudflare Tunnel** (no open ports on your router): in Cloudflare Zero Trust → Networks → Tunnels, create a tunnel and add a public hostname, e.g. `exam.yourschool.com`.
+  - Run it as part of this stack: put the token in `.env` as `TUNNEL_TOKEN` and start `docker compose --profile tunnel up -d`. Point the hostname's service at `http://app:8080`.
+  - Or run `cloudflared` on the host and point it at `http://localhost:8080`.
+- **nginx / Caddy** instead: proxy to `http://127.0.0.1:8080` and pass `Host` and `X-Forwarded-For`.
+- Either way, set `PUBLIC_URL` to the public https address and `TRUST_PROXY=1`.
+
+### 1.4 Updating
+```bash
+git pull
+docker compose up -d --build
+```
+New migrations run automatically on start. Don't update during an exam: a restart takes a few seconds, and students' unsent answers are kept on their phones and sent again, but avoid it anyway.
+
+### 1.5 Backups
+The only data is in PostgreSQL. Back it up daily, and right after each exam day:
+```bash
+pg_dump -Fc -h <db-host> -U exam exam > exam-$(date +%F).dump
+# restore into an empty database:
+pg_restore -h <db-host> -U exam -d exam --clean exam-2026-12-04.dump
 ```
 
-- Student site: http://localhost:8787/
-- Admin: http://localhost:8787/admin (username `admin`, password `admin`)
-- Scoreboard: http://localhost:8787/board
+### 1.6 Capacity (200 students a day)
+`npm run loadtest -- <url> 200 1` simulates 200 students joining within 30 s, answering 20 questions each at about one answer per second, and polling, while the admin monitor and a scoreboard poll. On a small test machine against PostgreSQL 16, that is 5,819 requests in about a minute with **no errors**. Latency: p95 ≤ 12 ms and p99 ≤ 13 ms on every endpoint; the slowest single request took 77 ms. Real students answer far more slowly than this, so the real load is a fraction of it.
+- Run it once on your own server before the first exam day (it creates a "Load test …" exam and list; delete them afterwards).
+- There are no request quotas any more (the old Cloudflare 100,000/day free limit is gone).
+- Hall Wi-Fi is usually the real limit: 200 phones on one access point is too many. Plan on 30–50 phones per access point.
 
-### Demo data (`scripts/seed.sql`)
+## 2. Local development
+You need Node.js 22+ and a PostgreSQL you can create databases on.
+```bash
+npm install
+createdb exam_dev
+DATABASE_URL=postgres://localhost/exam_dev SEED_DEMO=1 ADMIN_PASSWORD=admin npm run dev   # http://localhost:8080
+```
+- Student site: http://localhost:8080/
+- Admin: http://localhost:8080/admin (username `admin`, password `admin`)
+- Scoreboard: http://localhost:8080/board
+
+### Demo data (`scripts/seed.sql`, loaded with `SEED_DEMO=1`)
 - Two student lists: **Grade 10 - A** and **Grade 10 - B** (Latin and Arabic names)
 - **Physics**: PIN `111111`, 20 min, bank of 8 questions, **5 random per student**, linked to both lists
 - **Math**: PIN `222222`, 15 min, 6 questions, linked to both lists
 - Scoreboard screen **Screen A**, split view of both exams
 
-## 2. Deploy to Cloudflare
-
-```bash
-npx wrangler login
-npx wrangler d1 create exam-protector
-```
-Copy the `database_id` it prints into `wrangler.jsonc`. Then:
-
-```bash
-npm run db:migrate:remote           # create tables
-npm run db:seed:remote              # optional: demo data
-npx wrangler secret put ADMIN_PASSWORD
-npm run deploy
-```
-
-The app is then live at `https://exam-protector.<your-subdomain>.workers.dev`.
-
-The files in `public/` are bundled into the Worker by `scripts/embed-static.mjs`, which wrangler runs automatically before `dev` and `deploy`. There is no separate static-asset upload. That upload fails behind proxies that rewrite the `Authorization` header.
-
-**Using your own domain:** in the Cloudflare dashboard go to Workers & Pages → exam-protector → Settings → Domains & Routes → Add → Custom domain, for example `exam.yourschool.com`. The domain must be on Cloudflare DNS.
-
 ## 3. Admin password
 
-- The admin account is created **on the first login**, from `ADMIN_USERNAME` (in `wrangler.jsonc` → `vars`, default `admin`) and the `ADMIN_PASSWORD` secret.
+- The admin account is created **on the first login**, from `ADMIN_USERNAME` (default `admin`) and `ADMIN_PASSWORD`.
 - After that the password lives (hashed, PBKDF2-SHA256) in the database. Change it from **Admin → Settings**. Changing it signs out other sessions.
 - The demo password `admin` is for testing only. Change it before a real exam.
-- Forgot the password? Delete the admin row, then log in with the secret again:
+- Forgot the password? Delete the admin row, set a new `ADMIN_PASSWORD` in `.env`, restart, and log in:
   ```bash
-  npx wrangler d1 execute exam-protector --remote --command "DELETE FROM admins"
-  npx wrangler secret put ADMIN_PASSWORD
+  psql "$DATABASE_URL" -c "DELETE FROM admins"
+  docker compose up -d
   ```
 
 ## 4. CSV / Excel templates
@@ -156,16 +193,17 @@ The exam can't start if the number is bigger than the bank. The number is locked
 - **PIN brute force**: 5 wrong PINs per device per 5 min, and 150 per IP (a whole hall usually shares one IP).
 - **Live updates** use polling: students every 3–8 s, admin and board every 2.5–3 s.
 
-### Cloudflare free plan limits
-The Workers free plan allows 100,000 requests/day. A rough estimate is **students × exam minutes × 8** requests. For example, 150 students × 60 min ≈ 72,000. Several large grades on the same day can exceed this, so for real exam days use **Workers Paid ($5/month)**. No code changes are needed.
-
 ## 8. Project layout
 
 ```
-migrations/          D1 schema (0001_init … 0004_screen_auto)
+migrations/          PostgreSQL schema, applied automatically on start
 scripts/seed.sql     demo data
+src/server.ts        Node HTTP server: config, migrations, cleanup, health check
 src/index.ts         router (site files + /api/*)
+src/lib/db.ts        PostgreSQL access (pooled; transactions with per-exam locks)
 src/static.ts        serves public/ files bundled into src/static.gen.ts (generated, gitignored)
+scripts/loadtest.mjs simulate N students on a running server
+Dockerfile, docker-compose.yml, .env.example   container deployment
 scripts/embed-static.mjs  builds src/static.gen.ts from public/
 src/lib/             util (crypto, cookies, rate limit), exam (timer, grading, sweeping)
 src/routes/          student.ts, admin.ts, board.ts
@@ -179,7 +217,8 @@ tests/e2e/           Playwright: full flows
 ```bash
 npm run typecheck
 npm test              # unit tests
-npm run test:e2e      # end-to-end (starts its own wrangler dev on :8788 with a fresh DB)
+npm run test:e2e      # end-to-end: needs a local PostgreSQL (user exam/exam, may create databases);
+                      # recreates database exam_e2e and starts the server on :8788
 ```
 
 The end-to-end tests cover:

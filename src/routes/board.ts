@@ -4,7 +4,7 @@ import { ExamRow, sweepExam } from "../lib/exam";
 // POST /api/board/register {name} → registers (or re-uses) a named screen
 async function register(req: Request, env: Env) {
   const name = str((await readJson(req)).name, 60, "Screen name");
-  await env.DB.prepare("INSERT OR IGNORE INTO screens (name, mode, created_at, last_seen) VALUES (?, 'auto', ?, ?)")
+  await env.DB.prepare("INSERT INTO screens (name, mode, created_at, last_seen) VALUES (?, 'auto', ?, ?) ON CONFLICT (name) DO NOTHING")
     .bind(name, Date.now(), Date.now()).run();
   return json({ ok: true, name });
 }
@@ -36,7 +36,7 @@ async function feed(env: Env, url: URL) {
       `SELECT id FROM exams e WHERE board_visible = 1 AND (
          state IN ('running','paused')
          OR ((enabled = 1 OR ended_at > ?) AND EXISTS (SELECT 1 FROM attempts a WHERE a.exam_id = e.id AND a.status = 'submitted'))
-       ) ORDER BY started_at DESC, id DESC LIMIT 12`
+       ) ORDER BY started_at DESC NULLS LAST, id DESC LIMIT 12`
     ).bind(now - AUTO_KEEP_MS).all<{ id: number }>();
     ids = results.map((r) => r.id);
     mode = ids.length > 4 ? "rotate" : "split";

@@ -1,6 +1,5 @@
-// Bundles every file in public/ into src/static.gen.ts so the Worker serves the
-// site itself (no separate static-asset upload). Runs automatically before
-// `wrangler dev` and `wrangler deploy` (see "build" in wrangler.jsonc).
+// Bundles every file in public/ into src/static.gen.ts so the server serves the
+// site from memory (one self-contained file). Runs as part of `npm run build`.
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, relative, sep } from "node:path";
@@ -42,7 +41,7 @@ for (const p of walk(pub).sort()) {
     : { type: TYPES[ext], etag, body: bytes.toString("utf8") };
 }
 
-// Parse public/_headers (Cloudflare format): a path pattern line, then indented "Name: value" lines.
+// Parse public/_headers: a path pattern line, then indented "Name: value" lines.
 const rules = [];
 for (const line of headers.split(/\r?\n/)) {
   if (!line.trim() || line.trim().startsWith("#")) continue;

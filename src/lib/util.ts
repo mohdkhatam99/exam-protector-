@@ -1,5 +1,7 @@
+import type { Database } from "./db";
+
 export interface Env {
-  DB: D1Database;
+  DB: Database;
   ADMIN_USERNAME?: string;
   ADMIN_PASSWORD?: string;
 }
@@ -61,7 +63,7 @@ function b64url(bytes: Uint8Array): string {
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-function fromB64url(s: string): Uint8Array {
+function fromB64url(s: string): Uint8Array<ArrayBuffer> {
   const b = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
   return Uint8Array.from(b, (c) => c.charCodeAt(0));
 }
@@ -104,9 +106,9 @@ function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-const PBKDF2_ITER = 100_000; // max supported by Workers
+const PBKDF2_ITER = 100_000;
 
-async function pbkdf2(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+async function pbkdf2(password: string, salt: Uint8Array<ArrayBuffer>, iterations: number): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
   return new Uint8Array(bits);
@@ -125,16 +127,18 @@ export async function verifyPassword(password: string, stored: string): Promise<
   return timingSafeEqual(got, fromB64url(hash));
 }
 
+/** Client IP, worked out by the server (src/server.ts) from the socket or trusted proxy headers. */
+export const CLIENT_IP_HEADER = "x-ep-client-ip";
 export function clientIp(req: Request): string {
-  return req.headers.get("cf-connecting-ip") || "local";
+  return req.headers.get(CLIENT_IP_HEADER) || "local";
 }
 
 /**
- * Fixed-window rate limiter stored in D1.
+ * Fixed-window rate limiter stored in the database.
  * check(): true if the key is currently over its limit.
  * hit(): records one hit.
  */
-export async function rateLimited(db: D1Database, key: string, limit: number, windowMs: number): Promise<boolean> {
+export async function rateLimited(db: Database, key: string, limit: number, windowMs: number): Promise<boolean> {
   const row = await db
     .prepare("SELECT count, window_start FROM rate_limits WHERE key = ?")
     .bind(key)
@@ -144,15 +148,15 @@ export async function rateLimited(db: D1Database, key: string, limit: number, wi
   return row.count >= limit;
 }
 
-export async function rateHit(db: D1Database, key: string, windowMs: number): Promise<void> {
+export async function rateHit(db: Database, key: string, windowMs: number): Promise<void> {
   const now = Date.now();
   const cutoff = now - windowMs;
   await db
     .prepare(
       `INSERT INTO rate_limits (key, count, window_start) VALUES (?1, 1, ?2)
-       ON CONFLICT(key) DO UPDATE SET
-         count = CASE WHEN window_start < ?3 THEN 1 ELSE count + 1 END,
-         window_start = CASE WHEN window_start < ?3 THEN ?2 ELSE window_start END`
+       ON CONFLICT (key) DO UPDATE SET
+         count = CASE WHEN rate_limits.window_start < ?3 THEN 1 ELSE rate_limits.count + 1 END,
+         window_start = CASE WHEN rate_limits.window_start < ?3 THEN EXCLUDED.window_start ELSE rate_limits.window_start END`
     )
     .bind(key, now, cutoff)
     .run();

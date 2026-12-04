@@ -52,3 +52,7 @@ INSERT INTO questions (exam_id, position, type, text, options, correct) VALUES
   (9002, 5, 'mcq', 'The sum of the angles in a triangle is…', '["90°","180°","270°","360°"]', 1);
 
 INSERT INTO screens (name, mode, exam_ids, rotate_sec, created_at) VALUES ('Screen A', 'split', '[9001,9002]', 15, 1767225600000);
+
+-- PostgreSQL: move the id counters past the fixed ids used above.
+SELECT setval(pg_get_serial_sequence('student_lists', 'id'), (SELECT MAX(id) FROM student_lists));
+SELECT setval(pg_get_serial_sequence('exams', 'id'), (SELECT MAX(id) FROM exams));

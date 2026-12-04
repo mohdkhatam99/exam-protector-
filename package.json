@@ -1,27 +1,32 @@
 {
   "name": "exam-protector",
   "version": "1.0.0",
-  "description": "In-hall online exam system on Cloudflare Workers + D1",
+  "description": "In-hall online exam system (Node.js + PostgreSQL)",
   "scripts": {
-    "dev": "wrangler dev --port 8787",
-    "db:migrate": "wrangler d1 migrations apply exam-protector --local",
-    "db:seed": "wrangler d1 execute exam-protector --local --file scripts/seed.sql",
-    "db:reset": "rm -rf .wrangler/state && npm run db:migrate && npm run db:seed",
-    "db:migrate:remote": "wrangler d1 migrations apply exam-protector --remote",
-    "db:seed:remote": "wrangler d1 execute exam-protector --remote --file scripts/seed.sql",
-    "deploy": "wrangler deploy",
+    "build": "node scripts/embed-static.mjs && esbuild src/server.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/server.cjs --external:pg-native --log-level=warning",
+    "start": "node dist/server.cjs",
+    "dev": "npm run build && node --env-file-if-exists=.env dist/server.cjs",
+    "db:seed": "psql \"$DATABASE_URL\" -f scripts/seed.sql",
     "typecheck": "node scripts/embed-static.mjs && tsc -p .",
     "test": "vitest run",
-    "test:e2e": "playwright test --trace off"
+    "test:e2e": "playwright test --trace off",
+    "loadtest": "node scripts/loadtest.mjs"
   },
   "license": "UNLICENSED",
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261201.1",
     "@playwright/test": "^1.63.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.170.0",
-    "xlsx": "^0.18.5"
+    "xlsx": "^0.18.5",
+    "esbuild": "^0.25.10",
+    "@types/node": "^22.18.0",
+    "@types/pg": "^8.15.5"
   },
-  "private": true
+  "private": true,
+  "dependencies": {
+    "pg": "^8.16.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
 }

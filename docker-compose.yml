@@ -1,0 +1,29 @@
+# The web server only. PostgreSQL runs separately (your existing server).
+# Copy .env.example to .env and fill it in, then:  docker compose up -d --build
+services:
+  app:
+    build: .
+    image: exam-protector:latest
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # Only reachable from this machine; the tunnel (or a local reverse proxy) publishes it.
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    # Lets DATABASE_URL use host.docker.internal when PostgreSQL runs on the same Linux machine.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  # Optional: Cloudflare Tunnel as a container. Start with:  docker compose --profile tunnel up -d
+  # In the tunnel's Public Hostname settings, point the service at http://app:8080
+  # Skip this if you run the tunnel some other way (then point it at http://localhost:8080).
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in .env}
+    depends_on: [app]

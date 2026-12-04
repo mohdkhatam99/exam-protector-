@@ -2,6 +2,7 @@ import {
   Env, HttpError, json, readJson, getCookie, cookie, randomToken, sha256, shuffle,
   clientIp, rateLimited, rateHit, int,
 } from "../lib/util";
+import { isUniqueViolation } from "../lib/db";
 import {
   ExamRow, AttemptRow, getExam, attemptRemaining, baseRemaining, finalizeAttempt, logEvent,
   GRACE_MS, MAX_STRIKES, violationMessage, VIOLATION_TEXT, IN_EXAM_LISTS, perStudent, keepOptionOrder,
@@ -94,7 +95,7 @@ async function state(ctx: Ctx) {
         await finalizeAttempt(db, exam, a, exam.state === "ended" ? "exam_ended" : "time");
         row = { ...a, status: "submitted" };
       } else {
-        // presence heartbeat, written at most once a minute to save D1 writes
+        // presence heartbeat, written at most once a minute to save database writes
         await db.prepare("UPDATE attempts SET last_seen = ? WHERE id = ? AND (last_seen IS NULL OR last_seen < ?)")
           .bind(now, a.id, now - 60_000).run();
       }
@@ -138,7 +139,7 @@ async function verify(ctx: Ctx) {
   const exam = await checkPin(ctx, int(body.examId, 1, 1e12, "examId"), body.pin);
   const { results } = await ctx.env.DB
     .prepare(
-      `SELECT s.id, s.name, s.student_code AS code, l.name AS grp, l.id AS grpId, (a.id IS NOT NULL) AS taken
+      `SELECT s.id, s.name, s.student_code AS code, l.name AS grp, l.id AS "grpId", (a.id IS NOT NULL)::int AS taken
        FROM list_students s JOIN student_lists l ON l.id = s.list_id
        LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
        WHERE ${IN_EXAM_LISTS} ORDER BY l.name, s.list_id, s.position`
@@ -200,20 +201,23 @@ async function join(ctx: Ctx) {
   }
 
   try {
-    const res = await db
-      .prepare(
-        // Inserted only if the student's list is still linked to the exam at this instant
-        // (an admin may be unlinking it right now).
-        `INSERT INTO attempts (exam_id, list_student_id, student_name, student_code, device_hash, q_order, opt_orders, joined_at, last_seen)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8
-         WHERE EXISTS (SELECT 1 FROM list_students s WHERE s.id = ?2 AND ${IN_EXAM_LISTS.replace("?", "?1")})`
-      )
-      .bind(exam.id, student.id, student.name, student.student_code, ctx.deviceHash, JSON.stringify(qOrder), JSON.stringify(optOrders), Date.now())
-      .run();
+    const [res] = await db.batch(
+      [
+        db.prepare(
+          // Inserted only if the student's list is still linked to the exam at this instant
+          // (an admin may be unlinking it right now; both take the same per-exam lock).
+          `INSERT INTO attempts (exam_id, list_student_id, student_name, student_code, device_hash, q_order, opt_orders, joined_at, last_seen)
+           SELECT ?1::bigint, ?2::bigint, ?3::text, ?4::text, ?5::text, ?6::text, ?7::text, ?8::bigint, ?8::bigint
+           WHERE EXISTS (SELECT 1 FROM list_students s WHERE s.id = ?2::bigint AND ${IN_EXAM_LISTS.replace("?", "?1::bigint")})
+           RETURNING id`
+        ).bind(exam.id, student.id, student.name, student.student_code, ctx.deviceHash, JSON.stringify(qOrder), JSON.stringify(optOrders), Date.now()),
+      ],
+      { lock: `exam:${exam.id}` }
+    );
     if (!res.meta.changes) throw new HttpError(404, "Name not found in this exam's list", "bad_name");
     await logEvent(db, exam.id, res.meta.last_row_id, "joined", "info", `👋 ${exam.title} – ${student.name} joined`);
   } catch (e: any) {
-    if (String(e?.message || e).includes("UNIQUE")) throw new HttpError(409, "This name is already taken. Ask the proctor if this is you.", "name_taken");
+    if (isUniqueViolation(e)) throw new HttpError(409, "This name is already taken. Ask the proctor if this is you.", "name_taken");
     throw e;
   }
   return reply(ctx, { ok: true });

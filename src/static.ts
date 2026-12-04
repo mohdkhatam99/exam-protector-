@@ -1,8 +1,8 @@
 import { FILES, HEADER_RULES } from "./static.gen";
 
-const decoded = new Map<string, Uint8Array>();
-/** Body of a bundled file: text as is, binary files decoded from base64 once per isolate. */
-function bodyOf(path: string, file: { body: string; b64?: boolean }): string | Uint8Array {
+const decoded = new Map<string, Uint8Array<ArrayBuffer>>();
+/** Body of a bundled file: text as is, binary files decoded from base64 once. */
+function bodyOf(path: string, file: { body: string; b64?: boolean }): string | Uint8Array<ArrayBuffer> {
   if (!file.b64) return file.body;
   let bytes = decoded.get(path);
   if (!bytes) {
