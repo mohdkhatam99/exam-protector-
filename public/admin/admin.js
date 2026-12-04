@@ -4,7 +4,10 @@
   const LETTERS = "ABCDEF";
   let activePoll = null;
   let lists = [];
-  let ME = { username: "", role: "admin", groups: null }; // the signed-in account
+  let ME = { username: "", role: "admin" }; // the signed-in account
+  // The group this device watches (e.g. the hall examiner's group); "" = all groups. Kept on the device.
+  const loadGroup = () => { try { return localStorage.getItem("ep_watch_group") || ""; } catch { return ""; } };
+  const saveGroup = (g) => { try { localStorage.setItem("ep_watch_group", g); } catch {} };
   const isExaminer = () => ME.role === "examiner";
   // Pages an examiner may open; everything else sends them to the overview.
   const EXAMINER_PAGES = ["overview", "monitor", "results", "settings"];
@@ -23,7 +26,7 @@
     document.querySelectorAll("#nav a").forEach((a) => (a.hidden = isExaminer() && !EXAMINER_PAGES.includes(a.dataset.nav)));
     const who = document.getElementById("who");
     who.innerHTML = isExaminer()
-      ? `<b dir="auto">${esc(ME.username)}</b> · Examiner${ME.groups ? ` · <span dir="auto">${esc(ME.groups.join("، "))}</span>` : ""}`
+      ? `<b dir="auto">${esc(ME.username)}</b> · Examiner`
       : `<b dir="auto">${esc(ME.username)}</b>`;
   }
   function showLogin() {
@@ -119,18 +122,20 @@
   function overview() {
     $view.innerHTML = `<div class="page-head"><h1>Overview</h1><span class="spacer"></span>
       <button class="btn primary" id="startall">▶ Start all</button></div>
+      <div class="row" style="align-items:center;margin-bottom:12px"><label for="fgrp"><b>My group</b></label>
+        <select id="fgrp" aria-label="Show one group" style="width:auto;min-width:220px"><option value="">All groups</option></select>
+        <span class="muted small" id="fgrpnote"></span></div>
       <p class="muted">Enabled and running exams. Click a card to open its live monitor.</p>
       <div class="cards" id="cards"><div class="empty">Loading…</div></div>
       <section class="card" id="flagbox" style="margin-top:16px" hidden>
-        <div class="row" style="align-items:center;margin-bottom:10px"><h2 style="margin:0">⚠ Flagged students</h2><span class="spacer"></span>
-          <select id="fgrp" aria-label="Show flagged students of one group" style="width:auto;min-width:200px"><option value="">All groups</option></select></div>
+        <div class="row" style="align-items:center;margin-bottom:10px"><h2 style="margin:0">⚠ Flagged students</h2></div>
         <div class="table-wrap"><table>
           <thead><tr><th>Student</th><th>Group</th><th>Exam</th><th>Warnings</th><th>Status</th><th></th></tr></thead>
           <tbody id="frows"></tbody></table></div>
       </section>`;
     document.getElementById("startall").onclick = startAll;
     if (isExaminer()) document.getElementById("startall").remove();
-    let group = ""; // "" = all groups; kept across the 3-second refresh
+    let group = loadGroup(); // "" = all groups; remembered on this device
     let last = null;
     const drawFlagged = () => {
       const rows = document.getElementById("frows");
@@ -145,7 +150,7 @@
           <td><a class="btn sm" href="#/monitor/${f.examId}">Open</a></td></tr>`).join("")
         : `<tr><td colspan="6" class="empty">${group ? "No flagged students in this group." : "No flagged students."}</td></tr>`;
     };
-    document.getElementById("fgrp").onchange = (ev) => { group = ev.target.value; drawFlagged(); };
+    document.getElementById("fgrp").onchange = (ev) => { group = ev.target.value; saveGroup(group); drawCards(); drawFlagged(); };
     const draw = async () => {
       const d = await call("GET", "/api/admin/overview");
       const { exams } = d;
@@ -157,13 +162,30 @@
       const sel = document.getElementById("fgrp");
       if (sel.dataset.groups !== JSON.stringify(d.groups)) {
         sel.dataset.groups = JSON.stringify(d.groups);
-        if (group && !d.groups.includes(group)) group = "";
-        sel.innerHTML = `<option value="">All groups</option>` + d.groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
+        // A remembered group with no open exam right now stays chosen, so the device keeps its group.
+        const opts = group && !d.groups.includes(group) ? [...d.groups, group] : d.groups;
+        sel.innerHTML = `<option value="">All groups</option>` + opts.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
         sel.value = group;
       }
       drawFlagged();
+      drawCards();
+    };
+    // Exam cards; with a group chosen, only exams of that group, showing that group's numbers.
+    const drawCards = () => {
+      const el = document.getElementById("cards");
+      if (!el || !last) return;
+      const exams = last.exams
+        .map((e) => {
+          if (!group) return e;
+          const g = (e.groups || []).find((x) => x.group === group);
+          return g ? { ...e, total: g.total, joined: g.joined, submitted: g.submitted, flagged: g.flagged } : null;
+        })
+        .filter(Boolean);
+      document.getElementById("fgrpnote").textContent = group ? `Showing only ${group}: its exams, students and alerts.` : "";
       if (!exams.length) {
-        el.innerHTML = `<div class="card empty" style="grid-column:1/-1">No enabled exams. Go to <a href="#/exams">Exams</a> to create one and switch it on.</div>`;
+        el.innerHTML = last.exams.length
+          ? `<div class="card empty" style="grid-column:1/-1">No open exam for this group right now.</div>`
+          : `<div class="card empty" style="grid-column:1/-1">No enabled exams.${isExaminer() ? "" : ` Go to <a href="#/exams">Exams</a> to create one and switch it on.`}</div>`;
         return;
       }
       el.innerHTML = exams.map((e) => `
@@ -610,7 +632,7 @@
     let lastEventId = 0;
     let events = [];
     let firstLoad = true;
-    let group = ""; // "" = all groups; kept across the live refresh
+    let group = loadGroup(); // the group this device watches; "" = all groups
     let lastD = null;
     $view.innerHTML = `<div class="page-head"><a class="crumb" href="#/overview">‹ Overview</a><h1 id="mt" dir="auto">Live monitor</h1><span id="mst"></span>
         <span class="spacer"></span><span class="clock" id="mclock" data-ms="">--:--</span></div>
@@ -668,7 +690,7 @@
       const sel = document.getElementById("mgrp");
       if (sel.dataset.groups !== JSON.stringify(groups)) {
         sel.dataset.groups = JSON.stringify(groups);
-        if (group && !groups.includes(group)) group = "";
+        if (group && !groups.includes(group)) group = ""; // this exam doesn't have the device's group: show all
         sel.innerHTML = `<option value="">All groups</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
         sel.value = group;
       }
@@ -715,10 +737,10 @@
       if (!feed) return;
       const shown = group ? events.filter((x) => !x.grp || x.grp === group) : events;
       feed.innerHTML = shown.length
-        ? shown.map((x) => `<div class="ev ${x.level} ${x.isNew ? "new" : ""}" dir="auto">${esc(x.message)}<time>${new Date(x.created_at).toLocaleTimeString()}</time></div>`).join("")
+        ? shown.map((x) => `<div class="ev ${x.level} ${x.isNew ? "new" : ""}" dir="auto">${esc(x.message)}${x.grp ? ` <span class="badge" dir="auto">${esc(x.grp)}</span>` : ""}<time>${new Date(x.created_at).toLocaleTimeString()}</time></div>`).join("")
         : `<p class="muted">${events.length ? "No alerts for this group." : "No alerts yet."}</p>`;
     }
-    document.getElementById("mgrp").onchange = (ev) => { group = ev.target.value; if (lastD) drawRows(); drawFeed(); };
+    document.getElementById("mgrp").onchange = (ev) => { group = ev.target.value; saveGroup(group); if (lastD) drawRows(); drawFeed(); };
 
     async function studentAction(x, attemptId, name) {
       if (x === "reset" && !confirm(`Reset ${name}? Their attempt and answers are deleted and the name becomes free to pick again.`)) return;
@@ -984,7 +1006,7 @@
       ${isExaminer() ? "" : `<section class="card"><h2>Users</h2>
         <p class="muted small"><b>Admin</b>: can do everything, including managing users.
           <b>Examiner</b>: can only watch exams (overview, live monitor, results) and lock, unlock or give extra time.
-          Tick groups to limit an examiner to those groups' students; with no groups ticked they see every group.</p>
+          They choose the group they watch on the Overview.</p>
         <div class="table-wrap"><table>
           <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody id="arows"><tr><td colspan="4" class="empty">Loading…</td></tr></tbody></table></div>
@@ -1000,15 +1022,13 @@
       wirePasswordForm();
       return;
     }
-    loadLists().then(() => { fillGroups("a", []); loadAdmins(); }).catch(() => loadAdmins());
-    wireRole("a");
+    loadAdmins();
     document.getElementById("af").onsubmit = async (e) => {
       e.preventDefault();
       const err = document.getElementById("aerr");
       try {
         await call("POST", "/api/admin/admins", { username: document.getElementById("au").value.trim(), password: document.getElementById("ap").value, ...readRole("a") });
         e.target.reset();
-        wireRole("a");
         err.textContent = "";
         toast("User added");
         loadAdmins();
@@ -1019,30 +1039,12 @@
     wirePasswordForm();
   }
 
-  // Role picker + group ticks, used by "Add user" (prefix "a") and the access dialog (prefix "d").
+  // Role picker, used by "Add user" (prefix "a") and the role dialog (prefix "d").
   function roleFields(p) {
     return `<div class="field"><label for="${p}role">Role</label>
-        <select id="${p}role"><option value="admin">Admin</option><option value="examiner">Examiner</option></select></div>
-      <div class="field" id="${p}grpbox" hidden><label>Groups this examiner watches</label>
-        <div id="${p}grps" class="checks"></div></div>`;
+        <select id="${p}role"><option value="admin">Admin</option><option value="examiner">Examiner</option></select></div>`;
   }
-  function fillGroups(p, ticked) {
-    const el = document.getElementById(`${p}grps`);
-    if (!el) return;
-    const sorted = lists.slice().sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true }));
-    el.innerHTML = lists.length ? sorted.map((l) => `<label><input type="checkbox" value="${l.id}" ${ticked.includes(Number(l.id)) ? "checked" : ""}><span dir="auto">${esc(l.name)}</span> <span class="muted small">(${l.count})</span></label>`).join("") : `<span class="muted">No student lists yet.</span>`;
-  }
-  function wireRole(p) {
-    const sel = document.getElementById(`${p}role`);
-    const sync = () => (document.getElementById(`${p}grpbox`).hidden = sel.value !== "examiner");
-    sel.onchange = sync;
-    sync();
-  }
-  function readRole(p) {
-    const role = document.getElementById(`${p}role`).value;
-    const listIds = role === "examiner" ? [...document.querySelectorAll(`#${p}grps input:checked`)].map((x) => Number(x.value)) : [];
-    return { role, listIds };
-  }
+  const readRole = (p) => ({ role: document.getElementById(`${p}role`).value });
 
   function wirePasswordForm() {
     document.getElementById("pf").onsubmit = async (e) => {
@@ -1071,10 +1073,9 @@
       rows.innerHTML = `<tr><td colspan="4" class="empty">${esc(x.message)}</td></tr>`;
       return;
     }
-    const listName = (id) => lists.find((l) => Number(l.id) === id)?.name || `#${id}`;
     rows.innerHTML = admins.map((a) => `<tr>
         <td dir="auto"><b>${esc(a.username)}</b>${a.you ? ` <span class="badge primary">You</span>` : ""}</td>
-        <td>${a.role === "examiner" ? `<span class="badge warn">Examiner</span><div class="small muted" dir="auto">${a.listIds.length ? esc(a.listIds.map(listName).join("، ")) : "All groups"}</div>` : `<span class="badge primary">Admin</span>`}</td>
+        <td>${a.role === "examiner" ? `<span class="badge warn">Examiner</span>` : `<span class="badge primary">Admin</span>`}</td>
         <td>${a.signedIn ? `<span class="badge ok">Signed in</span>` : `<span class="badge">Signed out</span>`}</td>
         <td>${a.you ? `<span class="muted small">Use “Change password”</span>` : `<div class="row">
           <button class="btn sm" data-acc="${a.id}">Role</button>
@@ -1087,8 +1088,6 @@
         <form id="accf">${roleFields("d")}<p class="error" id="derr"></p>
           <div class="row"><button class="btn primary">Save</button><button class="btn" type="button" id="dcancel">Cancel</button></div></form>`);
       document.getElementById("drole").value = a.role;
-      fillGroups("d", a.listIds);
-      wireRole("d");
       document.getElementById("dcancel").onclick = closeDlg;
       body.querySelector("#accf").onsubmit = async (ev) => {
         ev.preventDefault();

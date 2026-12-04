@@ -21,41 +21,23 @@ async function ensureSeedAdmin(env: Env) {
     .run();
 }
 
-/** The signed-in account. `scope` is the list of group (student list) ids an examiner is limited to,
- *  or null when they may see every group (admins, and examiners with no groups set). */
-export interface Me { id: number; username: string; role: "admin" | "examiner"; scope: number[] | null }
+/** The signed-in account. Examiners can only watch exams; they pick the group they watch on the page. */
+export interface Me { id: number; username: string; role: "admin" | "examiner" }
 
 async function currentAdmin(req: Request, env: Env): Promise<Me | null> {
   const token = getCookie(req, SESSION_COOKIE);
   if (!token) return null;
   const row = await env.DB.prepare(
-    `SELECT a.id, a.username, a.role,
-            (SELECT COALESCE(string_agg(g.list_id::text, ','), '') FROM admin_groups g WHERE g.admin_id = a.id) AS groups
+    `SELECT a.id, a.username, a.role
      FROM admin_sessions s JOIN admins a ON a.id = s.admin_id
      WHERE s.token_hash = ? AND s.expires_at > ?`
   )
     .bind(await sha256(token), Date.now())
-    .first<{ id: number; username: string; role: "admin" | "examiner"; groups: string }>();
+    .first<{ id: number; username: string; role: "admin" | "examiner" }>();
   if (!row) return null;
-  const ids = row.groups ? row.groups.split(",").map(Number) : [];
-  return { id: Number(row.id), username: row.username, role: row.role, scope: row.role === "examiner" && ids.length ? ids : null };
+  return { id: Number(row.id), username: row.username, role: row.role };
 }
 
-// SQL test "student s is in one of the account's groups". Bind scopeArg(me) twice.
-const IN_SCOPE = "(?::jsonb IS NULL OR s.list_id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v))";
-const scopeArg = (me: Me) => (me.scope ? JSON.stringify(me.scope) : null);
-
-/** An examiner tied to groups may only open exams that include one of those groups. */
-async function mustSeeExam(env: Env, me: Me, id: number): Promise<ExamRow> {
-  const e = await mustExam(env, id);
-  if (me.scope) {
-    const ok = await env.DB.prepare(
-      "SELECT 1 FROM exam_lists x WHERE x.exam_id = ? AND x.list_id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v) LIMIT 1"
-    ).bind(id, JSON.stringify(me.scope)).first();
-    if (!ok) throw new HttpError(404, "Exam not found");
-  }
-  return e;
-}
 
 async function login(req: Request, env: Env) {
   const body = await readJson(req);
@@ -397,32 +379,27 @@ async function regeneratePin(env: Env, id: number) {
 
 // ---------- live monitoring ----------
 
-async function examCounts(env: Env, e: ExamRow, me: Me) {
+async function examCounts(env: Env, e: ExamRow) {
   const c = await env.DB.prepare(
     `SELECT COUNT(*) AS joined,
             COUNT(*) FILTER (WHERE a.status = 'submitted') AS submitted,
             COUNT(*) FILTER (WHERE a.status = 'active' AND (a.locked = 1 OR a.violations > 0)) AS flagged,
             COUNT(*) FILTER (WHERE a.status = 'active') AS active
-     FROM attempts a LEFT JOIN list_students s ON s.id = a.list_student_id
-     WHERE a.exam_id = ? AND ${IN_SCOPE}`
-  ).bind(e.id, scopeArg(me), scopeArg(me)).first<{ joined: number; submitted: number | null; flagged: number | null; active: number | null }>();
+     FROM attempts a WHERE a.exam_id = ?`
+  ).bind(e.id).first<{ joined: number; submitted: number | null; flagged: number | null; active: number | null }>();
   const total =
-    (await env.DB.prepare(`SELECT COUNT(*) AS n FROM list_students s WHERE ${IN_EXAM_LISTS} AND ${IN_SCOPE}`)
-      .bind(e.id, scopeArg(me), scopeArg(me)).first<{ n: number }>())?.n || 0;
+    (await env.DB.prepare(`SELECT COUNT(*) AS n FROM list_students s WHERE ${IN_EXAM_LISTS}`).bind(e.id).first<{ n: number }>())?.n || 0;
   return { total, joined: c?.joined || 0, submitted: c?.submitted || 0, flagged: c?.flagged || 0, active: c?.active || 0 };
 }
 
-async function overview(env: Env, me: Me) {
+async function overview(env: Env) {
   const { results } = await env.DB.prepare(
-    `SELECT * FROM exams e WHERE (e.enabled = 1 OR e.state IN ('running','paused'))
-       AND (?::jsonb IS NULL OR EXISTS (SELECT 1 FROM exam_lists x WHERE x.exam_id = e.id
-             AND x.list_id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v)))
-     ORDER BY e.created_at, e.id`
-  ).bind(scopeArg(me), scopeArg(me)).all<ExamRow>();
+    "SELECT * FROM exams WHERE enabled = 1 OR state IN ('running','paused') ORDER BY created_at, id"
+  ).all<ExamRow>();
   const cards = [];
   for (let e of results) {
     e = await sweepExam(env.DB, e);
-    cards.push({ ...examSummary(e), ...(await examCounts(env, e, me)) });
+    cards.push({ ...examSummary(e), ...(await examCounts(env, e)) });
   }
   // Flagged students of these exams (same rule as the cards' "flagged" count), for the group filter.
   const ids = JSON.stringify(results.map((e) => e.id));
@@ -433,19 +410,32 @@ async function overview(env: Env, me: Me) {
      LEFT JOIN list_students s ON s.id = a.list_student_id
      LEFT JOIN student_lists l ON l.id = s.list_id
      WHERE a.status = 'active' AND (a.locked = 1 OR a.violations > 0)
-       AND a.exam_id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v) AND ${IN_SCOPE}
+       AND a.exam_id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v)
      ORDER BY l.name, a.locked DESC, a.violations DESC, a.student_name`
-  ).bind(ids, scopeArg(me), scopeArg(me)).all();
-  const { results: groups } = await env.DB.prepare(
-    `SELECT DISTINCT l.name FROM exam_lists x JOIN student_lists l ON l.id = x.list_id
+  ).bind(ids).all();
+  // Each exam's groups with that group's own numbers, so the page can show one group's view of every exam.
+  const { results: byGroup } = await env.DB.prepare(
+    `SELECT x.exam_id AS "examId", l.name AS "group", COUNT(s.id) AS total, COUNT(a.id) AS joined,
+            COUNT(a.id) FILTER (WHERE a.status = 'submitted') AS submitted,
+            COUNT(a.id) FILTER (WHERE a.status = 'active' AND (a.locked = 1 OR a.violations > 0)) AS flagged,
+            COUNT(a.id) FILTER (WHERE a.status = 'active') AS active
+     FROM exam_lists x JOIN student_lists l ON l.id = x.list_id
+     JOIN list_students s ON s.list_id = l.id
+     LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = x.exam_id
      WHERE x.exam_id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v)
-       AND (?::jsonb IS NULL OR l.id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v)) ORDER BY l.name`
-  ).bind(ids, scopeArg(me), scopeArg(me)).all<{ name: string }>();
-  return json({ exams: cards, flagged, groups: groups.map((g) => g.name) });
+     GROUP BY x.exam_id, l.name ORDER BY l.name`
+  ).bind(ids).all<{ examId: number; group: string; total: number; joined: number; submitted: number; flagged: number; active: number }>();
+  for (const c of cards as any[]) {
+    c.groups = byGroup.filter((g) => Number(g.examId) === Number(c.id)).map(({ examId, ...g }) => ({
+      ...g, total: Number(g.total), joined: Number(g.joined), submitted: Number(g.submitted), flagged: Number(g.flagged), active: Number(g.active),
+    }));
+  }
+  const groups = [...new Set(byGroup.map((g) => g.group))].sort((a, b) => a.localeCompare(b));
+  return json({ exams: cards, flagged, groups });
 }
 
-async function monitor(env: Env, me: Me, id: number, url: URL) {
-  let e = await mustSeeExam(env, me, id);
+async function monitor(env: Env, id: number, url: URL) {
+  let e = await mustExam(env, id);
   e = await sweepExam(env.DB, e);
   const now = Date.now();
   const since = Number(url.searchParams.get("since") || 0);
@@ -456,8 +446,8 @@ async function monitor(env: Env, me: Me, id: number, url: URL) {
             (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id AND x.choice IS NOT NULL) AS answered
      FROM list_students s JOIN student_lists l ON l.id = s.list_id
      LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
-     WHERE ${IN_EXAM_LISTS} AND ${IN_SCOPE} ORDER BY l.name, s.list_id, s.position`
-  ).bind(id, id, scopeArg(me), scopeArg(me)).all<any>();
+     WHERE ${IN_EXAM_LISTS} ORDER BY l.name, s.list_id, s.position`
+  ).bind(id, id).all<any>();
   const qcount = (await env.DB.prepare("SELECT COUNT(*) AS n FROM questions WHERE exam_id = ?").bind(id).first<{ n: number }>())?.n || 0;
   const students = rows.map((r) => {
     let status = "not_joined";
@@ -477,26 +467,21 @@ async function monitor(env: Env, me: Me, id: number, url: URL) {
   });
   // Each alert carries the group (student list) of the student it is about, for the group filter.
   // Exam-wide alerts (exam started, paused…) and alerts of reset attempts have no group.
-  // An examiner tied to groups gets the exam-wide alerts and their own groups' alerts only.
   const EVENT_COLS = `SELECT ev.id, ev.kind, ev.level, ev.message, ev.created_at, l.name AS grp
      FROM events ev
      LEFT JOIN attempts a ON a.id = ev.attempt_id
      LEFT JOIN list_students s ON s.id = a.list_student_id
      LEFT JOIN student_lists l ON l.id = s.list_id`;
   const { results: events } = since
-    ? await env.DB.prepare(`${EVENT_COLS} WHERE ev.exam_id = ? AND ev.id > ? AND (s.id IS NULL OR ${IN_SCOPE}) ORDER BY ev.id DESC LIMIT 200`)
-        .bind(id, since, scopeArg(me), scopeArg(me)).all()
-    : await env.DB.prepare(`${EVENT_COLS} WHERE ev.exam_id = ? AND (s.id IS NULL OR ${IN_SCOPE}) ORDER BY ev.id DESC LIMIT 100`)
-        .bind(id, scopeArg(me), scopeArg(me)).all();
-  return json({ exam: examSummary(e), counts: await examCounts(env, e, me), questionCount: perStudent(e, qcount), students, events, now });
+    ? await env.DB.prepare(`${EVENT_COLS} WHERE ev.exam_id = ? AND ev.id > ? ORDER BY ev.id DESC LIMIT 200`).bind(id, since).all()
+    : await env.DB.prepare(`${EVENT_COLS} WHERE ev.exam_id = ? ORDER BY ev.id DESC LIMIT 100`).bind(id).all();
+  return json({ exam: examSummary(e), counts: await examCounts(env, e), questionCount: perStudent(e, qcount), students, events, now });
 }
 
 async function attemptAction(req: Request, env: Env, me: Me, attemptId: number, action: string) {
   const db = env.DB;
   if (me.role === "examiner" && !["lock", "unlock", "extra"].includes(action)) throw new HttpError(403, "Only an admin can do this");
-  const a = await db.prepare(
-    `SELECT a.* FROM attempts a LEFT JOIN list_students s ON s.id = a.list_student_id WHERE a.id = ? AND ${IN_SCOPE}`
-  ).bind(attemptId, scopeArg(me), scopeArg(me)).first<any>();
+  const a = await db.prepare("SELECT * FROM attempts WHERE id = ?").bind(attemptId).first<any>();
   if (!a) throw new HttpError(404, "Attempt not found");
   const e = (await getExam(db, a.exam_id))!;
   const by = me.role === "examiner" ? `examiner ${me.username}` : "admin";
@@ -536,16 +521,15 @@ async function attemptAction(req: Request, env: Env, me: Me, attemptId: number, 
   return json({ ok: true });
 }
 
-async function results(env: Env, me: Me, id: number) {
-  let e = await mustSeeExam(env, me, id);
+async function results(env: Env, id: number) {
+  let e = await mustExam(env, id);
   e = await sweepExam(env.DB, e);
-  return json(await buildResults(env, me, e));
+  return json(await buildResults(env, e));
 }
 
-/** The results of exam `e` as the account may see them. With `onlyAttempt`, just that student's row. */
-async function buildResults(env: Env, me: Me | null, e: ExamRow, onlyAttempt?: number) {
+/** The results of exam `e`. With `onlyAttempt`, just that student's row. */
+async function buildResults(env: Env, e: ExamRow, onlyAttempt?: number) {
   const id = e.id;
-  const scope = me ? scopeArg(me) : null;
   const { results: qs } = await env.DB.prepare("SELECT id, position, text, options, correct FROM questions WHERE exam_id = ? ORDER BY position")
     .bind(id).all<any>();
   const { results: rows } = await env.DB.prepare(
@@ -553,8 +537,8 @@ async function buildResults(env: Env, me: Me | null, e: ExamRow, onlyAttempt?: n
             a.joined_at, a.submitted_at, a.submit_reason, a.extra_ms, a.q_order
      FROM list_students s JOIN student_lists l ON l.id = s.list_id
      LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
-     WHERE ${IN_EXAM_LISTS} AND ${IN_SCOPE} AND (?::bigint IS NULL OR a.id = ?::bigint) ORDER BY l.name, s.list_id, s.position`
-  ).bind(id, id, scope, scope, onlyAttempt ?? null, onlyAttempt ?? null).all<any>();
+     WHERE ${IN_EXAM_LISTS} AND (?::bigint IS NULL OR a.id = ?::bigint) ORDER BY l.name, s.list_id, s.position`
+  ).bind(id, id, onlyAttempt ?? null, onlyAttempt ?? null).all<any>();
   const { results: ans } = await env.DB.prepare(
     "SELECT x.attempt_id, x.question_id, x.choice FROM answers x JOIN attempts a ON a.id = x.attempt_id WHERE a.exam_id = ?"
   ).bind(id).all<{ attempt_id: number; question_id: number; choice: number | null }>();
@@ -588,7 +572,7 @@ async function buildResults(env: Env, me: Me | null, e: ExamRow, onlyAttempt?: n
 
 /** Save a copy of the exam's results. Skipped when nobody has joined (nothing to lose). */
 async function saveVersion(env: Env, me: Me | null, e: ExamRow, reason: string, note: string | null = null, onlyAttempt?: number) {
-  const d = await buildResults(env, null, e, onlyAttempt);
+  const d = await buildResults(env, e, onlyAttempt);
   const joined = d.rows.filter((r) => r.status !== "absent");
   if (!joined.length && reason !== "manual") return null;
   if (onlyAttempt) d.rows = joined;
@@ -703,8 +687,8 @@ async function updateScreen(req: Request, env: Env, id: number) {
 
 // ---------- admin users ----------
 // Two roles. An admin can do everything, including managing accounts. An examiner can only watch
-// exams (overview, live monitor, results) and lock / unlock / give extra time, limited to their
-// groups when groups are set. You can't remove yourself or change your own role, so there is
+// exams (overview, live monitor, results) and lock / unlock / give extra time; they choose which
+// group to watch on the page. You can't remove yourself or change your own role, so there is
 // always at least one admin left.
 
 const USERNAME_RE = /^[\p{L}\p{N}._@-]{3,40}$/u;
@@ -712,15 +696,13 @@ const USERNAME_RE = /^[\p{L}\p{N}._@-]{3,40}$/u;
 async function listAdmins(env: Env, me: { id: number }) {
   const { results } = await env.DB.prepare(
     `SELECT a.id, a.username, a.created_at, a.role,
-            (SELECT COUNT(*) FROM admin_sessions s WHERE s.admin_id = a.id AND s.expires_at > ?) AS sessions,
-            (SELECT COALESCE(string_agg(g.list_id::text, ','), '') FROM admin_groups g WHERE g.admin_id = a.id) AS groups
+            (SELECT COUNT(*) FROM admin_sessions s WHERE s.admin_id = a.id AND s.expires_at > ?) AS sessions
      FROM admins a ORDER BY a.role, a.username`
   )
     .bind(Date.now())
-    .all<{ id: number; username: string; created_at: number; role: string; sessions: number; groups: string }>();
+    .all<{ id: number; username: string; created_at: number; role: string; sessions: number }>();
   return json(results.map((a) => ({
     id: a.id, username: a.username, createdAt: a.created_at, role: a.role, signedIn: a.sessions > 0, you: a.id === me.id,
-    listIds: a.groups ? a.groups.split(",").map(Number) : [],
   })));
 }
 
@@ -737,35 +719,22 @@ function parseRole(v: unknown): "admin" | "examiner" {
   throw new HttpError(400, "Role must be admin or examiner");
 }
 
-/** Replace an examiner's groups (admins have none). */
-async function setGroups(env: Env, adminId: number, role: string, listIds: unknown) {
-  const ids = role === "examiner" ? await parseListIds(env, listIds) : [];
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM admin_groups WHERE admin_id = ?").bind(adminId),
-    ...ids.map((l) => env.DB.prepare("INSERT INTO admin_groups (admin_id, list_id) VALUES (?, ?)").bind(adminId, l)),
-  ]);
-}
-
 async function createAdmin(req: Request, env: Env) {
   const body = await readJson(req);
   const username = str(body.username, 40, "Username");
   if (!USERNAME_RE.test(username)) throw new HttpError(400, "Username: 3–40 letters, digits, . _ - or @, no spaces");
   const password = newPassword(body.password);
   const role = parseRole(body.role);
-  if (role === "examiner") await parseListIds(env, body.listIds); // check before creating the account
   const taken = await env.DB.prepare("SELECT 1 FROM admins WHERE lower(username) = lower(?)").bind(username).first();
   if (taken) throw new HttpError(409, "That username is already taken");
-  let id: number;
   try {
-    const row = await env.DB.prepare("INSERT INTO admins (username, password_hash, created_at, role) VALUES (?, ?, ?, ?) RETURNING id")
+    await env.DB.prepare("INSERT INTO admins (username, password_hash, created_at, role) VALUES (?, ?, ?, ?)")
       .bind(username, await hashPassword(password), Date.now(), role)
-      .first<{ id: number }>();
-    id = Number(row!.id);
+      .run();
   } catch (e) {
     if (isUniqueViolation(e)) throw new HttpError(409, "That username is already taken");
     throw e;
   }
-  await setGroups(env, id, role, body.listIds);
   return json({ ok: true });
 }
 
@@ -773,10 +742,8 @@ async function updateAccess(req: Request, env: Env, me: Me, id: number) {
   if (id === me.id) throw new HttpError(400, "You can't change your own role");
   const body = await readJson(req);
   const role = parseRole(body.role);
-  if (role === "examiner") await parseListIds(env, body.listIds);
   const res = await env.DB.prepare("UPDATE admins SET role = ? WHERE id = ?").bind(role, id).run();
   if (!res.meta.changes) throw new HttpError(404, "Account not found");
-  await setGroups(env, id, role, body.listIds);
   return json({ ok: true });
 }
 
@@ -811,21 +778,15 @@ export async function handleAdmin(req: Request, env: Env, path: string, url: URL
   const seg = path.split("/");
   const id = seg[1] ? Number(seg[1]) : NaN;
 
-  if (m === "GET" && path === "me") {
-    const groups = admin.scope
-      ? (await env.DB.prepare("SELECT name FROM student_lists WHERE id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v) ORDER BY name")
-          .bind(JSON.stringify(admin.scope)).all<{ name: string }>()).results.map((g) => g.name)
-      : null;
-    return json({ username: admin.username, role: admin.role, groups });
-  }
+  if (m === "GET" && path === "me") return json({ username: admin.username, role: admin.role });
   if (m === "POST" && path === "password") return changePassword(req, env, admin);
 
   // Examiners: watch only (overview, live monitor, results) and lock / unlock / extra time.
   if (admin.role === "examiner") {
-    if (m === "GET" && path === "overview") return overview(env, admin);
+    if (m === "GET" && path === "overview") return overview(env);
     if (seg[0] === "exams" && Number.isInteger(id) && seg.length === 3 && m === "GET") {
-      if (seg[2] === "monitor") return monitor(env, admin, id, url);
-      if (seg[2] === "results") return results(env, admin, id);
+      if (seg[2] === "monitor") return monitor(env, id, url);
+      if (seg[2] === "results") return results(env, id);
     }
     if (seg[0] === "attempts" && Number.isInteger(id) && seg[2] && m === "POST") return attemptAction(req, env, admin, id, seg[2]);
     throw new HttpError(403, "Only an admin can do this");
@@ -838,7 +799,7 @@ export async function handleAdmin(req: Request, env: Env, path: string, url: URL
     if (Number.isInteger(id) && seg[2] === "password" && m === "POST") return setAdminPassword(req, env, admin, id);
     if (Number.isInteger(id) && seg[2] === "access" && m === "PUT") return updateAccess(req, env, admin, id);
   }
-  if (m === "GET" && path === "overview") return overview(env, admin);
+  if (m === "GET" && path === "overview") return overview(env);
   if (m === "POST" && path === "start-all") return startAll(env);
 
   if (seg[0] === "exams") {
@@ -859,8 +820,8 @@ export async function handleAdmin(req: Request, env: Env, path: string, url: URL
         return json({ id: await saveVersion(env, admin, e, "manual") });
       }
       if (sub === "duplicate" && m === "POST") return duplicateExam(env, id);
-      if (sub === "monitor" && m === "GET") return monitor(env, admin, id, url);
-      if (sub === "results" && m === "GET") return results(env, admin, id);
+      if (sub === "monitor" && m === "GET") return monitor(env, id, url);
+      if (sub === "results" && m === "GET") return results(env, id);
     }
   }
   if (seg[0] === "attempts" && Number.isInteger(id) && seg[2] && m === "POST") return attemptAction(req, env, admin, id, seg[2]);
