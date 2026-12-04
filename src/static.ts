@@ -1,5 +1,17 @@
 import { FILES, HEADER_RULES } from "./static.gen";
 
+const decoded = new Map<string, Uint8Array>();
+/** Body of a bundled file: text as is, binary files decoded from base64 once per isolate. */
+function bodyOf(path: string, file: { body: string; b64?: boolean }): string | Uint8Array {
+  if (!file.b64) return file.body;
+  let bytes = decoded.get(path);
+  if (!bytes) {
+    bytes = Uint8Array.from(atob(file.body), (c) => c.charCodeAt(0));
+    decoded.set(path, bytes);
+  }
+  return bytes;
+}
+
 function ruleMatches(pattern: string, path: string): boolean {
   if (pattern.endsWith("*")) return path.startsWith(pattern.slice(0, -1));
   return path === pattern;
@@ -18,7 +30,8 @@ export function serveStatic(req: Request, url: URL): Response {
   }
   if (path.endsWith("/index.html")) return redirect(url, path.slice(0, -"index.html".length));
   if (!path.endsWith("/") && !FILES[path] && FILES[path + "/index.html"]) return redirect(url, path + "/");
-  const file = FILES[path.endsWith("/") ? path + "index.html" : path];
+  const key = path.endsWith("/") ? path + "index.html" : path;
+  const file = FILES[key];
   if (!file) return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain" } });
 
   const h = new Headers({
@@ -29,7 +42,7 @@ export function serveStatic(req: Request, url: URL): Response {
   for (const r of HEADER_RULES) if (ruleMatches(r.pattern, url.pathname)) for (const [k, v] of Object.entries(r.headers)) h.set(k, v);
 
   if (req.headers.get("if-none-match") === file.etag) return new Response(null, { status: 304, headers: h });
-  return new Response(req.method === "HEAD" ? null : file.body, { headers: h });
+  return new Response(req.method === "HEAD" ? null : bodyOf(key, file), { headers: h });
 }
 
 function redirect(url: URL, path: string): Response {
