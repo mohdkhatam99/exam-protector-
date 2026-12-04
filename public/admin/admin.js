@@ -818,7 +818,8 @@
   // ---------- settings ----------
   function settings() {
     $view.innerHTML = `<div class="page-head"><h1>Settings</h1></div>
-      <section class="card" style="max-width:440px"><h2>Change password</h2>
+      <div class="settings-grid">
+      <section class="card"><h2>Change password</h2>
         <form id="pf">
           <div class="field"><label for="cur">Current password</label><input id="cur" type="password" autocomplete="current-password" required></div>
           <div class="field"><label for="n1">New password (min. 8 characters)</label><input id="n1" type="password" minlength="8" autocomplete="new-password" required></div>
@@ -826,7 +827,7 @@
           <p class="error" id="perr"></p>
           <button class="btn primary">Change password</button></form>
         <p class="muted small" style="margin-top:12px">Other signed-in admin sessions are signed out.</p></section>
-      <section class="card" style="max-width:720px;margin-top:16px"><h2>Admin users</h2>
+      <section class="card"><h2>Admin users</h2>
         <p class="muted small">Every admin can do everything, including adding and removing admins.</p>
         <div class="table-wrap"><table>
           <thead><tr><th>Username</th><th>Added</th><th>Status</th><th>Actions</th></tr></thead>
@@ -836,7 +837,8 @@
           <div class="field"><label for="au">Username</label><input id="au" required minlength="3" maxlength="40" autocomplete="off"></div>
           <div class="field"><label for="ap">Password (min. 8 characters)</label><input id="ap" type="password" minlength="8" autocomplete="new-password" required></div>
           <p class="error" id="aerr"></p>
-          <button class="btn primary">Add admin</button></form></section>`;
+          <button class="btn primary">Add admin</button></form></section>
+      </div>`;
     loadAdmins();
     document.getElementById("af").onsubmit = async (e) => {
       e.preventDefault();
