@@ -4,15 +4,30 @@
   const LETTERS = "ABCDEF";
   let activePoll = null;
   let lists = [];
+  let ME = { username: "", role: "admin" }; // the signed-in account
+  // The group this device watches (e.g. the hall examiner's group); "" = all groups. Kept on the device.
+  const loadGroup = () => { try { return localStorage.getItem("ep_watch_group") || ""; } catch { return ""; } };
+  const saveGroup = (g) => { try { localStorage.setItem("ep_watch_group", g); } catch {} };
+  const isExaminer = () => ME.role === "examiner";
+  // Pages an examiner may open; everything else sends them to the overview.
+  const EXAMINER_PAGES = ["overview", "monitor", "results", "settings"];
 
   // ---------- boot / auth ----------
   async function boot() {
     try {
-      await api("GET", "/api/admin/me");
+      ME = await api("GET", "/api/admin/me");
       showShell();
     } catch {
       showLogin();
     }
+  }
+  // Examiners see only Overview and Settings in the menu, and their role next to Sign out.
+  function applyRole() {
+    document.querySelectorAll("#nav a").forEach((a) => (a.hidden = isExaminer() && !EXAMINER_PAGES.includes(a.dataset.nav)));
+    const who = document.getElementById("who");
+    who.innerHTML = isExaminer()
+      ? `<b dir="auto">${esc(ME.username)}</b> · Examiner`
+      : `<b dir="auto">${esc(ME.username)}</b>`;
   }
   function showLogin() {
     stopPoll();
@@ -23,6 +38,7 @@
   function showShell() {
     document.getElementById("login").classList.add("hidden");
     document.getElementById("shell").classList.remove("hidden");
+    applyRole();
     route();
   }
   document.getElementById("login-form").onsubmit = async (e) => {
@@ -32,6 +48,7 @@
     try {
       await api("POST", "/api/admin/login", { username: document.getElementById("u").value, password: document.getElementById("p").value });
       document.getElementById("p").value = "";
+      ME = await api("GET", "/api/admin/me");
       showShell();
     } catch (x) {
       err.textContent = x.message;
@@ -70,11 +87,12 @@
   function route() {
     stopPoll();
     closeDlg();
-    const [, page = "overview", id] = location.hash.split("/");
+    let [, page = "overview", id] = location.hash.split("/");
+    if (isExaminer() && !EXAMINER_PAGES.includes(page)) page = "overview";
     document.querySelectorAll("#nav a").forEach((a) =>
       a.classList.toggle("active", a.dataset.nav === page || (page === "exam" && a.dataset.nav === "exams") || ((page === "monitor" || page === "results") && a.dataset.nav === "overview"))
     );
-    const views = { overview, exams, exam: examEdit, monitor, results, lists: listsView, screens, settings };
+    const views = { overview, exams, exam: examEdit, monitor, results, version: versionView, versions: versionsView, lists: listsView, screens, settings };
     (views[page] || overview)(Number(id));
     window.scrollTo(0, 0);
   }
@@ -104,15 +122,70 @@
   function overview() {
     $view.innerHTML = `<div class="page-head"><h1>Overview</h1><span class="spacer"></span>
       <button class="btn primary" id="startall">▶ Start all</button></div>
+      <div class="row" style="align-items:center;margin-bottom:12px"><label for="fgrp"><b>My group</b></label>
+        <select id="fgrp" aria-label="Show one group" style="width:auto;min-width:220px"><option value="">All groups</option></select>
+        <span class="muted small" id="fgrpnote"></span></div>
       <p class="muted">Enabled and running exams. Click a card to open its live monitor.</p>
-      <div class="cards" id="cards"><div class="empty">Loading…</div></div>`;
+      <div class="cards" id="cards"><div class="empty">Loading…</div></div>
+      <section class="card" id="flagbox" style="margin-top:16px" hidden>
+        <div class="row" style="align-items:center;margin-bottom:10px"><h2 style="margin:0">⚠ Flagged students</h2></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Student</th><th>Group</th><th>Exam</th><th>Warnings</th><th>Status</th><th></th></tr></thead>
+          <tbody id="frows"></tbody></table></div>
+      </section>`;
     document.getElementById("startall").onclick = startAll;
+    if (isExaminer()) document.getElementById("startall").remove();
+    let group = loadGroup(); // "" = all groups; remembered on this device
+    let last = null;
+    const drawFlagged = () => {
+      const rows = document.getElementById("frows");
+      if (!rows || !last) return;
+      const list = group ? last.flagged.filter((f) => f.group === group) : last.flagged;
+      rows.innerHTML = list.length ? list.map((f) => `<tr>
+          <td><b dir="auto">${esc(f.name)}</b>${f.code ? `<div class="muted small" dir="ltr">${esc(f.code)}</div>` : ""}</td>
+          <td class="small" dir="auto">${esc(f.group || "–")}</td>
+          <td class="small" dir="auto">${esc(f.exam)}</td>
+          <td class="num"><span class="badge warn">${f.violations}</span></td>
+          <td>${f.locked ? `<span class="badge danger">🔒 Locked</span>` : `<span class="badge warn">⚠ Flagged</span>`}</td>
+          <td><a class="btn sm" href="#/monitor/${f.examId}">Open</a></td></tr>`).join("")
+        : `<tr><td colspan="6" class="empty">${group ? "No flagged students in this group." : "No flagged students."}</td></tr>`;
+    };
+    document.getElementById("fgrp").onchange = (ev) => { group = ev.target.value; saveGroup(group); drawCards(); drawFlagged(); };
     const draw = async () => {
-      const { exams } = await call("GET", "/api/admin/overview");
+      const d = await call("GET", "/api/admin/overview");
+      const { exams } = d;
       const el = document.getElementById("cards");
       if (!el) return;
+      last = d;
+      const box = document.getElementById("flagbox");
+      box.hidden = !exams.length;
+      const sel = document.getElementById("fgrp");
+      if (sel.dataset.groups !== JSON.stringify(d.groups)) {
+        sel.dataset.groups = JSON.stringify(d.groups);
+        // A remembered group with no open exam right now stays chosen, so the device keeps its group.
+        const opts = group && !d.groups.includes(group) ? [...d.groups, group] : d.groups;
+        sel.innerHTML = `<option value="">All groups</option>` + opts.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
+        sel.value = group;
+      }
+      drawFlagged();
+      drawCards();
+    };
+    // Exam cards; with a group chosen, only exams of that group, showing that group's numbers.
+    const drawCards = () => {
+      const el = document.getElementById("cards");
+      if (!el || !last) return;
+      const exams = last.exams
+        .map((e) => {
+          if (!group) return e;
+          const g = (e.groups || []).find((x) => x.group === group);
+          return g ? { ...e, total: g.total, joined: g.joined, submitted: g.submitted, flagged: g.flagged } : null;
+        })
+        .filter(Boolean);
+      document.getElementById("fgrpnote").textContent = group ? `Showing only ${group}: its exams, students and alerts.` : "";
       if (!exams.length) {
-        el.innerHTML = `<div class="card empty" style="grid-column:1/-1">No enabled exams. Go to <a href="#/exams">Exams</a> to create one and switch it on.</div>`;
+        el.innerHTML = last.exams.length
+          ? `<div class="card empty" style="grid-column:1/-1">No open exam for this group right now.</div>`
+          : `<div class="card empty" style="grid-column:1/-1">No enabled exams.${isExaminer() ? "" : ` Go to <a href="#/exams">Exams</a> to create one and switch it on.`}</div>`;
         return;
       }
       el.innerHTML = exams.map((e) => `
@@ -158,6 +231,7 @@
   // ---------- exams list ----------
   async function exams() {
     $view.innerHTML = `<div class="page-head"><h1>Exams</h1><span class="spacer"></span>
+      <a class="btn" href="#/versions">🗂 Saved results</a>
       <button class="btn" id="startall">▶ Start all</button>
       <button class="btn primary" id="new">+ New exam</button></div>
       <div id="list"><div class="empty">Loading…</div></div>`;
@@ -558,10 +632,14 @@
     let lastEventId = 0;
     let events = [];
     let firstLoad = true;
+    let group = loadGroup(); // the group this device watches; "" = all groups
+    let lastD = null;
     $view.innerHTML = `<div class="page-head"><a class="crumb" href="#/overview">‹ Overview</a><h1 id="mt" dir="auto">Live monitor</h1><span id="mst"></span>
         <span class="spacer"></span><span class="clock" id="mclock" data-ms="">--:--</span></div>
       <div class="row" id="mctl" style="margin-bottom:14px"></div>
       <div class="stats" id="mcounts" style="grid-template-columns:repeat(4,1fr);max-width:640px;margin-bottom:16px"></div>
+      <div class="row" style="align-items:center;margin-bottom:12px"><label for="mgrp" class="muted small">Group</label>
+        <select id="mgrp" aria-label="Show one group" style="width:auto;min-width:200px"><option value="">All groups</option></select></div>
       <div class="grid2">
         <div class="table-wrap"><table>
           <thead><tr><th>Student</th><th>Group</th><th>Status</th><th>Answered</th><th>Warnings</th><th>Time left</th><th>Actions</th></tr></thead>
@@ -593,7 +671,8 @@
         lastState = e.state;
         const b = (a, l, c = "") => `<button class="btn ${c}" data-a="${a}">${l}</button>`;
         const el = document.getElementById("mctl");
-        el.innerHTML = (e.state === "idle" ? b("start", "▶ Start exam", "primary")
+        if (isExaminer()) el.innerHTML = `<span class="spacer"></span><a class="btn" href="#/results/${id}">Results</a>`;
+        else el.innerHTML = (e.state === "idle" ? b("start", "▶ Start exam", "primary")
           : e.state === "running" ? b("pause", "⏸ Pause") + b("end", "⏹ End exam", "danger")
           : e.state === "paused" ? b("resume", "▶ Resume", "primary") + b("end", "⏹ End exam", "danger")
           : b("reopen", "🔁 Reopen", "primary") + `<span class="muted small">Exam ended.</span>`) + `<span class="spacer"></span><a class="btn" href="#/results/${id}">Results</a><a class="btn" href="#/exam/${id}">Edit</a>`;
@@ -606,12 +685,39 @@
         <div class="stat"><b>${c.submitted}</b><span>submitted</span></div>
         <div class="stat ${c.flagged ? "warn" : ""}"><b>${c.flagged}</b><span>flagged</span></div>`;
 
-      document.getElementById("mrows").innerHTML = d.students.length ? d.students.map((s) => {
+      // Group drop-down: one option per group linked to this exam.
+      const groups = [...new Set(d.students.map((s) => s.group).filter(Boolean))].sort();
+      const sel = document.getElementById("mgrp");
+      if (sel.dataset.groups !== JSON.stringify(groups)) {
+        sel.dataset.groups = JSON.stringify(groups);
+        if (group && !groups.includes(group)) group = ""; // this exam doesn't have the device's group: show all
+        sel.innerHTML = `<option value="">All groups</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
+        sel.value = group;
+      }
+      lastD = d;
+      drawRows();
+
+      if (d.events.length) {
+        const fresh = d.events.slice().reverse();
+        lastEventId = Math.max(lastEventId, ...fresh.map((x) => x.id));
+        events = fresh.reverse().map((x) => ({ ...x, isNew: !firstLoad })).concat(events.map((x) => ({ ...x, isNew: false }))).slice(0, 300);
+        drawFeed();
+      }
+      firstLoad = false;
+    };
+
+    // Students of the chosen group (all when none is chosen).
+    function drawRows() {
+      const d = lastD, e = d.exam;
+      const rowsEl = document.getElementById("mrows");
+      if (!rowsEl) return;
+      const list = group ? d.students.filter((s) => s.group === group) : d.students;
+      rowsEl.innerHTML = list.length ? list.map((s) => {
         const a = s.attemptId;
         const acts = !a ? "" : [
           s.status === "submitted" ? "" : s.status === "locked" ? `<button class="btn sm" data-x="unlock" data-id="${a}">🔓 Unlock</button>` : `<button class="btn sm" data-x="lock" data-id="${a}">🔒 Lock</button>`,
           s.status === "submitted" || e.state === "ended" ? "" : `<button class="btn sm" data-x="extra" data-id="${a}" data-name="${esc(s.name)}">+ Time</button>`,
-          `<button class="btn sm danger" data-x="reset" data-id="${a}" data-name="${esc(s.name)}">Reset</button>`,
+          isExaminer() ? "" : `<button class="btn sm danger" data-x="reset" data-id="${a}" data-name="${esc(s.name)}">Reset</button>`,
         ].join("");
         return `<tr>
           <td><b dir="auto">${esc(s.name)}</b>${s.code ? `<div class="muted small" dir="ltr">${esc(s.code)}</div>` : ""}</td>
@@ -621,18 +727,20 @@
           <td class="num">${s.violations ? `<span class="badge warn">${s.violations}</span>` : "0"}</td>
           <td class="num" dir="ltr">${s.remainingMs !== null && e.state !== "idle" ? fmtTime(s.remainingMs) : "–"}${s.extraMin ? ` <span class="muted small">(+${s.extraMin})</span>` : ""}</td>
           <td><div class="row">${acts}</div></td></tr>`;
-      }).join("") : `<tr><td colspan="7" class="empty">No student list linked to this exam.</td></tr>`;
+      }).join("") : `<tr><td colspan="7" class="empty">${d.students.length ? "No students in this group." : "No student list linked to this exam."}</td></tr>`;
       document.querySelectorAll("#mrows [data-x]").forEach((b) => (b.onclick = () => studentAction(b.dataset.x, b.dataset.id, b.dataset.name)));
+    }
 
-      if (d.events.length) {
-        const fresh = d.events.slice().reverse();
-        lastEventId = Math.max(lastEventId, ...fresh.map((x) => x.id));
-        events = fresh.reverse().map((x) => ({ ...x, isNew: !firstLoad })).concat(events.map((x) => ({ ...x, isNew: false }))).slice(0, 300);
-        const feed = document.getElementById("feed");
-        feed.innerHTML = events.map((x) => `<div class="ev ${x.level} ${x.isNew ? "new" : ""}" dir="auto">${esc(x.message)}<time>${new Date(x.created_at).toLocaleTimeString()}</time></div>`).join("");
-      }
-      firstLoad = false;
-    };
+    // Alerts of the chosen group; exam-wide alerts (started, paused…) show under every group.
+    function drawFeed() {
+      const feed = document.getElementById("feed");
+      if (!feed) return;
+      const shown = group ? events.filter((x) => !x.grp || x.grp === group) : events;
+      feed.innerHTML = shown.length
+        ? shown.map((x) => `<div class="ev ${x.level} ${x.isNew ? "new" : ""}" dir="auto">${esc(x.message)}${x.grp ? ` <span class="badge" dir="auto">${esc(x.grp)}</span>` : ""}<time>${new Date(x.created_at).toLocaleTimeString()}</time></div>`).join("")
+        : `<p class="muted">${events.length ? "No alerts for this group." : "No alerts yet."}</p>`;
+    }
+    document.getElementById("mgrp").onchange = (ev) => { group = ev.target.value; saveGroup(group); if (lastD) drawRows(); drawFeed(); };
 
     async function studentAction(x, attemptId, name) {
       if (x === "reset" && !confirm(`Reset ${name}? Their attempt and answers are deleted and the name becomes free to pick again.`)) return;
@@ -660,13 +768,81 @@
       $view.innerHTML = `<div class="card empty">${esc(e.message)}</div>`;
       return;
     }
+    const back = isExaminer() ? `<a class="crumb" href="#/monitor/${id}">‹ Live monitor</a>` : `<a class="crumb" href="#/exams">‹ Exams</a>`;
+    renderResults(d, back, `Results · ${d.exam.title}`, stateBadge(d.exam.state));
+    if (isExaminer()) return;
+    // Saved copies of these results (admins only).
+    const box = document.createElement("section");
+    box.className = "card";
+    box.style.marginTop = "16px";
+    box.innerHTML = `<div class="row" style="align-items:center"><h2 style="margin:0">🗂 Saved copies</h2><span class="spacer"></span>
+        <button class="btn" id="savever">Save a copy now</button></div>
+      <p class="muted small">A copy of the marks is saved automatically before the exam is reset or deleted, and before a student is reset.</p>
+      <div id="vers"><div class="empty">Loading…</div></div>`;
+    $view.appendChild(box);
+    const loadVers = async () => {
+      const { versions } = await call("GET", `/api/admin/exams/${id}/versions`);
+      const el = document.getElementById("vers");
+      if (el) el.innerHTML = versionsTable(versions, false);
+    };
+    document.getElementById("savever").onclick = async () => {
+      if (await act(() => call("POST", `/api/admin/exams/${id}/versions`), "Copy saved")) loadVers();
+    };
+    loadVers();
+  }
+
+  const VERSION_REASON = { exam_reset: "Before exam reset", exam_deleted: "Before exam was deleted", student_reset: "Before student reset", manual: "Saved by hand" };
+  function versionsTable(versions, withExam) {
+    if (!versions.length) return `<div class="empty">No saved copies yet.</div>`;
+    return `<div class="table-wrap"><table>
+      <thead><tr><th>Saved</th>${withExam ? "<th>Exam</th>" : ""}<th>Why</th><th>By</th><th>Students</th><th>Submitted</th><th></th></tr></thead>
+      <tbody>${versions.map((v) => `<tr>
+        <td class="small">${esc(new Date(v.createdAt).toLocaleString())}</td>
+        ${withExam ? `<td dir="auto"><b>${esc(v.examTitle)}</b>${v.examExists ? "" : ` <span class="badge">deleted</span>`}</td>` : ""}
+        <td class="small">${esc(VERSION_REASON[v.reason] || v.reason)}${v.note ? ` · <span dir="auto">${esc(v.note)}</span>` : ""}</td>
+        <td class="small" dir="auto">${esc(v.savedBy || "")}</td>
+        <td class="num">${v.students}</td><td class="num">${v.submitted}</td>
+        <td><a class="btn sm" href="#/version/${v.id}">Open</a></td></tr>`).join("")}</tbody></table></div>`;
+  }
+
+  // Every saved copy, including those of deleted exams.
+  async function versionsView() {
+    $view.innerHTML = `<div class="page-head"><a class="crumb" href="#/exams">‹ Exams</a><h1>Saved results</h1></div>
+      <p class="muted">Copies of exam marks, saved before a reset or delete, or by hand. Open one to see it or download it.</p>
+      <div id="vers"><div class="empty">Loading…</div></div>`;
+    try {
+      const { versions } = await call("GET", "/api/admin/versions");
+      document.getElementById("vers").innerHTML = versionsTable(versions, true);
+    } catch (e) {
+      document.getElementById("vers").innerHTML = `<div class="card empty">${esc(e.message)}</div>`;
+    }
+  }
+
+  async function versionView(id) {
+    $view.innerHTML = `<div class="empty">Loading…</div>`;
+    let d;
+    try {
+      d = await call("GET", `/api/admin/versions/${id}`);
+    } catch (e) {
+      $view.innerHTML = `<div class="card empty">${esc(e.message)}</div>`;
+      return;
+    }
+    const v = d.version;
+    renderResults(d, `<a class="crumb" href="#/versions">‹ Saved results</a>`, `Saved copy · ${v.examTitle}`,
+      `<span class="badge">${esc(new Date(v.createdAt).toLocaleString())}</span>`,
+      `${esc(VERSION_REASON[v.reason] || v.reason)}${v.note ? ` (${esc(v.note)})` : ""}${v.savedBy ? ` · by ${esc(v.savedBy)}` : ""} · `,
+      `_saved_${new Date(v.createdAt).toISOString().slice(0, 16).replace(/[:T]/g, "-")}`);
+  }
+
+  // Results table with Excel / CSV download; used for live results and for saved copies.
+  function renderResults(d, back, heading, badge, notePrefix = "", fileSuffix = "") {
     const e = d.exam;
     const fmtDate = (t) => (t ? new Date(t).toLocaleString() : "");
     const done = d.rows.filter((r) => r.status === "submitted");
     const avg = done.length ? done.reduce((s, r) => s + r.score / (r.maxScore || 1), 0) / done.length : 0;
-    $view.innerHTML = `<div class="page-head"><a class="crumb" href="#/exams">‹ Exams</a><h1 dir="auto">Results · ${esc(e.title)}</h1>${stateBadge(e.state)}
+    $view.innerHTML = `<div class="page-head">${back}<h1 dir="auto">${esc(heading)}</h1>${badge}
         <span class="spacer"></span><button class="btn" id="xlsx">⬇ Excel</button><button class="btn" id="csv">⬇ CSV</button></div>
-      <p class="muted">${done.length} submitted of ${d.rows.length} students · average ${(avg * 100).toFixed(1)}%</p>
+      <p class="muted">${notePrefix}${done.length} submitted of ${d.rows.length} students · average ${(avg * 100).toFixed(1)}%</p>
       <div class="table-wrap"><table>
         <thead><tr><th>#</th><th>Name</th><th>Student ID</th><th>Group</th><th>Status</th><th>Score</th><th>%</th><th>Warnings</th><th>Submitted</th><th>How</th></tr></thead>
         <tbody>${d.rows.map((r, i) => `<tr>
@@ -687,7 +863,7 @@
       ]);
       return [header, ...rows, [], key];
     };
-    const fname = `${e.title.replace(/[^\p{L}\p{N}]+/gu, "_")}_results`;
+    const fname = `${e.title.replace(/[^\p{L}\p{N}]+/gu, "_")}_results${fileSuffix}`;
     document.getElementById("xlsx").onclick = () => {
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sheet()), "Results");
@@ -827,32 +1003,50 @@
           <p class="error" id="perr"></p>
           <button class="btn primary">Change password</button></form>
         <p class="muted small" style="margin-top:12px">Other signed-in admin sessions are signed out.</p></section>
-      <section class="card"><h2>Admin users</h2>
-        <p class="muted small">Every admin can do everything, including adding and removing admins.</p>
+      ${isExaminer() ? "" : `<section class="card"><h2>Users</h2>
+        <p class="muted small"><b>Admin</b>: can do everything, including managing users.
+          <b>Examiner</b>: can only watch exams (overview, live monitor, results) and lock, unlock or give extra time.
+          They choose the group they watch on the Overview.</p>
         <div class="table-wrap"><table>
-          <thead><tr><th>Username</th><th>Added</th><th>Status</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody id="arows"><tr><td colspan="4" class="empty">Loading…</td></tr></tbody></table></div>
-        <h3 style="margin-top:16px">Add admin</h3>
+        <h3 style="margin-top:16px">Add user</h3>
         <form id="af" autocomplete="off">
           <div class="field"><label for="au">Username</label><input id="au" required minlength="3" maxlength="40" autocomplete="off"></div>
           <div class="field"><label for="ap">Password (min. 8 characters)</label><input id="ap" type="password" minlength="8" autocomplete="new-password" required></div>
+          ${roleFields("a")}
           <p class="error" id="aerr"></p>
-          <button class="btn primary">Add admin</button></form></section>
+          <button class="btn primary">Add user</button></form></section>`}
       </div>`;
+    if (isExaminer()) {
+      wirePasswordForm();
+      return;
+    }
     loadAdmins();
     document.getElementById("af").onsubmit = async (e) => {
       e.preventDefault();
       const err = document.getElementById("aerr");
       try {
-        await call("POST", "/api/admin/admins", { username: document.getElementById("au").value.trim(), password: document.getElementById("ap").value });
+        await call("POST", "/api/admin/admins", { username: document.getElementById("au").value.trim(), password: document.getElementById("ap").value, ...readRole("a") });
         e.target.reset();
         err.textContent = "";
-        toast("Admin added");
+        toast("User added");
         loadAdmins();
       } catch (x) {
         err.textContent = x.message;
       }
     };
+    wirePasswordForm();
+  }
+
+  // Role picker, used by "Add user" (prefix "a") and the role dialog (prefix "d").
+  function roleFields(p) {
+    return `<div class="field"><label for="${p}role">Role</label>
+        <select id="${p}role"><option value="admin">Admin</option><option value="examiner">Examiner</option></select></div>`;
+  }
+  const readRole = (p) => ({ role: document.getElementById(`${p}role`).value });
+
+  function wirePasswordForm() {
     document.getElementById("pf").onsubmit = async (e) => {
       e.preventDefault();
       const err = document.getElementById("perr");
@@ -881,20 +1075,40 @@
     }
     rows.innerHTML = admins.map((a) => `<tr>
         <td dir="auto"><b>${esc(a.username)}</b>${a.you ? ` <span class="badge primary">You</span>` : ""}</td>
-        <td>${esc(new Date(a.createdAt).toLocaleDateString())}</td>
+        <td>${a.role === "examiner" ? `<span class="badge warn">Examiner</span>` : `<span class="badge primary">Admin</span>`}</td>
         <td>${a.signedIn ? `<span class="badge ok">Signed in</span>` : `<span class="badge">Signed out</span>`}</td>
         <td>${a.you ? `<span class="muted small">Use “Change password”</span>` : `<div class="row">
+          <button class="btn sm" data-acc="${a.id}">Role</button>
           <button class="btn sm" data-pw="${a.id}" data-name="${esc(a.username)}">Set password</button>
           <button class="btn sm danger" data-del="${a.id}" data-name="${esc(a.username)}">Remove</button></div>`}</td>
       </tr>`).join("");
+    rows.querySelectorAll("[data-acc]").forEach((b) => (b.onclick = () => {
+      const a = admins.find((x) => String(x.id) === b.dataset.acc);
+      const body = openDlg(`<h2>Role · <span dir="auto">${esc(a.username)}</span></h2>
+        <form id="accf">${roleFields("d")}<p class="error" id="derr"></p>
+          <div class="row"><button class="btn primary">Save</button><button class="btn" type="button" id="dcancel">Cancel</button></div></form>`);
+      document.getElementById("drole").value = a.role;
+      document.getElementById("dcancel").onclick = closeDlg;
+      body.querySelector("#accf").onsubmit = async (ev) => {
+        ev.preventDefault();
+        try {
+          await call("PUT", `/api/admin/admins/${a.id}/access`, readRole("d"));
+          closeDlg();
+          toast("Role saved");
+          loadAdmins();
+        } catch (x) {
+          document.getElementById("derr").textContent = x.message;
+        }
+      };
+    }));
     rows.querySelectorAll("[data-pw]").forEach((b) => (b.onclick = async () => {
       const pw = prompt(`New password for ${b.dataset.name} (min. 8 characters). They will be signed out.`);
       if (pw === null) return;
       if (await act(() => call("POST", `/api/admin/admins/${b.dataset.pw}/password`, { password: pw }), "Password set")) loadAdmins();
     }));
     rows.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
-      if (!confirm(`Remove admin “${b.dataset.name}”? They will be signed out and can't log in again.`)) return;
-      if (await act(() => call("DELETE", `/api/admin/admins/${b.dataset.del}`), "Admin removed")) loadAdmins();
+      if (!confirm(`Remove user “${b.dataset.name}”? They will be signed out and can't log in again.`)) return;
+      if (await act(() => call("DELETE", `/api/admin/admins/${b.dataset.del}`), "User removed")) loadAdmins();
     }));
   }
 

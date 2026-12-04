@@ -166,7 +166,7 @@
   const logo = (cls) => `<picture class="${cls}"><source srcset="/brand/logo-cream.png" media="(prefers-color-scheme: dark)">
     <img src="/brand/logo.png" alt="التعليم الديني – كرزكان، البحرين" width="480" height="459"></picture>`;
   function brand() {
-    return `<div class="brand">${logo("brand-logo")}<span class="brand-name">حارس الاختبار</span></div>`;
+    return `<div class="brand">${logo("brand-logo")}<span class="brand-name">نظام الاختبارات</span></div>`;
   }
 
   // ---------- install as an app (PWA) ----------
