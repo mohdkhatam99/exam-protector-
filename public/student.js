@@ -86,6 +86,9 @@
       setNet(true);
     } catch (e) {
       setNet(false);
+      // Opened with no connection (e.g. the installed app, or a reload while the Wi-Fi is down):
+      // show a proper screen instead of "loading"; polling switches away from it when the server answers.
+      if (S.view === "loading") go("offline");
       return;
     }
     S.home = data;
@@ -154,17 +157,58 @@
   }
 
   // ---------- views ----------
+  // Logo: forest green on cream, cream on dark mode.
+  const logo = (cls) => `<picture class="${cls}"><source srcset="/brand/logo-cream.png" media="(prefers-color-scheme: dark)">
+    <img src="/brand/logo.png" alt="التعليم الديني – كرزكان، البحرين" width="480" height="459"></picture>`;
   function brand() {
-    return `<div class="brand"><span class="brand-mark">✓</span> حارس الاختبار</div>`;
+    return `<div class="brand">${logo("brand-logo")}<span class="brand-name">حارس الاختبار</span></div>`;
+  }
+
+  // ---------- install as an app (PWA) ----------
+  let installPrompt = null;
+  const standalone = () => matchMedia("(display-mode: standalone)").matches || matchMedia("(display-mode: fullscreen)").matches || navigator.standalone === true;
+  const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    installPrompt = e;
+    if (S.view === "list" || S.view === "empty") render();
+  });
+  window.addEventListener("appinstalled", () => {
+    installPrompt = null;
+    if (S.view === "list" || S.view === "empty") render();
+  });
+  function installHtml() {
+    if (standalone()) return "";
+    if (installPrompt) return `<button class="btn install" id="install">⬇ تثبيت التطبيق على جهازك</button>`;
+    if (isIos) return `<p class="muted small install-hint">لتثبيت التطبيق: اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية».</p>`;
+    return "";
+  }
+  function wireInstall() {
+    const b = document.getElementById("install");
+    if (b) b.onclick = async () => {
+      const p = installPrompt;
+      if (!p) return;
+      installPrompt = null;
+      p.prompt();
+      await p.userChoice.catch(() => {});
+      render();
+    };
   }
 
   function render() {
     const v = S.view;
-    if (v === "empty") {
+    if (v === "offline") {
       $app.innerHTML = `<div class="center-screen">
-        <div class="big-icon">📝</div>
+        ${logo("hero-logo")}
+        <h1>لا يوجد اتصال بالإنترنت</h1>
+        <p class="muted">تأكد من الاتصال بشبكة القاعة. ستُفتح الصفحة تلقائياً عند عودة الاتصال.</p></div>`;
+    } else if (v === "empty") {
+      $app.innerHTML = `<div class="center-screen">
+        ${logo("hero-logo")}
         <h1>لا يوجد اختبار متاح</h1>
-        <p class="muted">ستتحدّث هذه الصفحة تلقائياً عند فتح اختبارك، لا حاجة لإعادة التحميل.</p></div>`;
+        <p class="muted">ستتحدّث هذه الصفحة تلقائياً عند فتح اختبارك، لا حاجة لإعادة التحميل.</p>
+        ${installHtml()}</div>`;
+      wireInstall();
     } else if (v === "list") {
       const exams = S.home.exams;
       $app.innerHTML = `${brand()}<h1>اختر اختبارك</h1><p class="muted">اضغط على اختبارك وأدخل الرمز الذي يعطيك إياه المراقب.</p>
@@ -173,7 +217,9 @@
             <div><div class="title" dir="auto">${esc(e.title)}</div>
             <div class="muted small">${e.duration_min} دقيقة · ${stateLabel(e.state)}</div></div>
             <span class="chev">‹</span>
-          </button>`).join("")}</div>`;
+          </button>`).join("")}</div>
+        ${installHtml()}`;
+      wireInstall();
       $app.querySelectorAll(".exam-card").forEach((b) =>
         b.addEventListener("click", () => {
           const e = exams.find((x) => x.id === Number(b.dataset.id));

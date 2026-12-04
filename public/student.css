@@ -6,11 +6,13 @@ body { min-height: 100vh; min-height: 100dvh; }
   align-items: center; justify-content: center; text-align: center; gap: .5rem;
 }
 .big-icon { font-size: 3.5rem; line-height: 1; margin-bottom: .5rem; }
-.brand { display: flex; align-items: center; gap: .5rem; font-weight: 800; margin: 4px 0 18px; }
-.brand-mark {
-  width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center;
-  background: var(--primary); color: var(--primary-ink); font-size: 16px;
-}
+.brand { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: 8px 0 18px; }
+.brand-logo img { display: block; width: 132px; height: auto; }
+.brand-name { font-weight: 700; color: var(--muted); font-size: .9rem; }
+.hero-logo img { display: block; width: 170px; height: auto; margin-bottom: 12px; }
+.install { margin-top: 20px; width: 100%; }
+.center-screen .install { max-width: 360px; }
+.install-hint { text-align: center; margin-top: 20px; }
 
 .exam-list { display: grid; gap: 12px; }
 .exam-card {
@@ -92,7 +94,7 @@ body { min-height: 100vh; min-height: 100dvh; }
 .legend { display: flex; gap: 14px; font-size: .85rem; color: var(--muted); }
 
 .overlay {
-  position: fixed; inset: 0; z-index: 100; background: rgba(8, 10, 14, .88);
+  position: fixed; inset: 0; z-index: 100; background: rgba(24, 33, 28, .92);
   display: flex; align-items: center; justify-content: center; padding: 20px;
   backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
 }

@@ -147,6 +147,8 @@ The exam can't start if the number is bigger than the bank. The number is locked
 - **Correct answers never reach the browser.** Grading happens only on the server. Question order and option order are shuffled per student.
 - **Name lock**: a database unique key (exam + student). Each device gets an HttpOnly cookie, and a device can be in only one active exam. Only the admin can free a name (**Reset**).
 - **Text size**: students can enlarge the question and options with the **أ− / أ+** buttons (remembered on the device). Pinch-zoom and browser zoom also work, and none of these count as a violation.
+- **Installable app (PWA)**: the student site, the admin and the scoreboard can each be installed ("Install app" / "Add to Home screen"). The student home screen shows a "تثبيت التطبيق" button where the browser supports it, and an "Add to Home screen" hint on iPhone. The service worker always loads the newest version when online and falls back to the saved page when offline. It never stores exam data (`/api/*`) or the admin pages. The scoreboard app opens full screen in landscape.
+- **Theme**: colors and logo of التعليم الديني – كرزكان (forest green #2C3F34, cream #FCF1E3, earth #B7A698, burnt wood #2D2B28), with a dark mode. Logo files are in `public/brand/` and app icons in `public/icons/`.
 - **Autosave**: every answer is saved immediately. If the connection drops, unsent answers are kept on the phone and sent when it returns. Rejoining on the same device resumes the attempt.
 - **Anti-cheating (browser level)**: fullscreen is required. Leaving fullscreen or switching tab or app triggers a warning overlay and an alert to the admin, and the 3rd time locks the student. Copy, paste, cut, right-click and common shortcuts are blocked and logged.
   - iPhone Safari cannot do fullscreen for web pages. On iPhones, tab and app switches are still detected.
@@ -194,3 +196,4 @@ The end-to-end tests cover:
 - a new scoreboard screen shows started exams automatically
 - reopening an ended exam for an absent student; duplicating an exam
 - the أ− / أ+ text size buttons
+- the installable app: manifests, icons, service worker, and the offline screen

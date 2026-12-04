@@ -1,7 +1,7 @@
 .login { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
 .login form { width: 100%; max-width: 380px; }
 .brand { display: flex; align-items: center; gap: .5rem; font-weight: 800; margin-bottom: 14px; }
-.brand-mark { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--primary); color: var(--primary-ink); }
+.brand-mark { width: 30px; height: 30px; border-radius: 50%; display: block; }
 
 .topbar {
   position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;

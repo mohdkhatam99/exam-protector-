@@ -613,3 +613,42 @@ test("students can enlarge the question text, and the size is remembered", async
   expect(await size()).toBeCloseTo(mid, 1);
   await control(admin, ex.id, "end");
 });
+
+test("installable app: manifest, icons, service worker, offline screen that recovers by itself", async ({ browser }) => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await ctx.newPage();
+  await page.goto("/");
+
+  // Manifests and icons for the three apps.
+  for (const [path, start] of [["/manifest.webmanifest", "/"], ["/admin/manifest.webmanifest", "/admin/"], ["/board/manifest.webmanifest", "/board/"]]) {
+    const r = await ctx.request.get(path);
+    expect(r.headers()["content-type"]).toContain("application/manifest+json");
+    const m = await r.json();
+    expect(m.start_url).toBe(start);
+    for (const icon of m.icons) {
+      const ir = await ctx.request.get(icon.src);
+      expect(ir.headers()["content-type"]).toBe("image/png");
+      expect((await ir.body()).subarray(1, 4).toString()).toBe("PNG");
+    }
+  }
+  expect(await page.locator('link[rel="manifest"]').getAttribute("href")).toBe("/manifest.webmanifest");
+
+  // Service worker takes control.
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+
+  // Offline: the page still opens, with a clear message instead of "loading".
+  await ctx.setOffline(true);
+  await page.reload();
+  await expect(page.getByText("لا يوجد اتصال بالإنترنت")).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator("#net")).toBeVisible();
+  // API calls are never answered from the cache.
+  expect(await page.evaluate(() => fetch("/api/student/state").then(() => "answered", () => "failed"))).toBe("failed");
+
+  // Back online: it recovers without a reload.
+  await ctx.setOffline(false);
+  await expect(page.getByText("لا يوجد اتصال بالإنترنت")).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.locator("#net")).toBeHidden();
+  await ctx.close();
+});

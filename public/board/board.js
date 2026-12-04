@@ -186,3 +186,8 @@
   if (name) start();
   else showReg();
 })();
+
+// Installable app (PWA): register the service worker (needs HTTPS, or localhost while developing).
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+}

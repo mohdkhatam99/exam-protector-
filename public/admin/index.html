@@ -5,13 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <title>Exam Protector · Admin</title>
+  <meta name="theme-color" content="#2c3f34">
+  <link rel="manifest" href="/admin/manifest.webmanifest">
+  <link rel="icon" type="image/png" href="/icons/favicon-48.png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="stylesheet" href="/common.css">
   <link rel="stylesheet" href="/admin/admin.css">
 </head>
 <body>
   <section id="login" class="login hidden">
     <form id="login-form" class="card">
-      <div class="brand"><span class="brand-mark">✓</span> Exam Protector</div>
+      <div class="brand"><img class="brand-mark" src="/icons/icon-192.png" alt=""> Exam Protector</div>
       <h1>Admin sign in</h1>
       <div class="field"><label for="u">Username</label><input id="u" autocomplete="username" required></div>
       <div class="field"><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required></div>
@@ -22,7 +29,7 @@
 
   <div id="shell" class="hidden">
     <header class="topbar">
-      <div class="brand"><span class="brand-mark">✓</span> <span>Exam Protector</span></div>
+      <div class="brand"><img class="brand-mark" src="/icons/icon-192.png" alt=""> <span>Exam Protector</span></div>
       <nav id="nav">
         <a href="#/overview" data-nav="overview">Overview</a>
         <a href="#/exams" data-nav="exams">Exams</a>

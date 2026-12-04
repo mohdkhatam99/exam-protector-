@@ -1,41 +1,44 @@
 :root {
-  --bg: #f5f6f8;
-  --surface: #ffffff;
-  --surface-2: #eef0f4;
-  --text: #15181e;
-  --muted: #5d6573;
-  --border: #d9dde4;
-  --primary: #1f5eff;
-  --primary-ink: #ffffff;
-  --primary-soft: #e6edff;
-  --ok: #12804a;
-  --ok-soft: #e1f5ea;
-  --warn: #a15c00;
-  --warn-soft: #fff2dc;
-  --danger: #c22a2a;
-  --danger-soft: #fde6e6;
+  /* Brand: أخضر الغابة #2C3F34 · أبيض كريمي #FCF1E3 · ترابي #B7A698 · خشب محروق #2D2B28 */
+  --bg: #fcf1e3;
+  --surface: #fffaf3;
+  --surface-2: #f3e6d4;
+  --text: #2d2b28;
+  --muted: #6b6158;
+  --border: #e0d1bf;
+  --primary: #2c3f34;
+  --primary-ink: #fcf1e3;
+  --primary-soft: #e4e7dc;
+  --ok: #2f6b47;
+  --ok-soft: #e1ecdc;
+  --ok-ink: #ffffff;
+  --warn: #8f5a14;
+  --warn-soft: #f6e4c6;
+  --danger: #a3352b;
+  --danger-soft: #f6ddd6;
   --radius: 12px;
-  --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 2px 8px rgba(16, 24, 40, .06);
+  --shadow: 0 1px 2px rgba(45, 43, 40, .06), 0 2px 8px rgba(45, 43, 40, .06);
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Arabic", Tahoma, sans-serif;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0f1216;
-    --surface: #171b21;
-    --surface-2: #1f242c;
-    --text: #e8ebf0;
-    --muted: #9aa3b2;
-    --border: #2c333d;
-    --primary: #5b8cff;
-    --primary-ink: #0b0f17;
-    --primary-soft: #1b2741;
-    --ok: #3ccf86;
-    --ok-soft: #13301f;
-    --warn: #f1aa3c;
-    --warn-soft: #36270e;
-    --danger: #ff6b6b;
-    --danger-soft: #3a1717;
+    --bg: #18211c;
+    --surface: #202c25;
+    --surface-2: #29372f;
+    --text: #fcf1e3;
+    --muted: #b7a698;
+    --border: #36463d;
+    --primary: #fcf1e3;
+    --primary-ink: #2c3f34;
+    --primary-soft: #33453a;
+    --ok: #7fcf9b;
+    --ok-soft: #1f3a2a;
+    --ok-ink: #18211c;
+    --warn: #e8b466;
+    --warn-soft: #3a2c15;
+    --danger: #f08a7e;
+    --danger-soft: #3d201c;
     --shadow: 0 1px 2px rgba(0, 0, 0, .4);
     color-scheme: dark;
   }
@@ -72,7 +75,7 @@ bdi, .name { unicode-bidi: isolate; }
 .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
 .btn.primary:hover { filter: brightness(1.07); }
 .btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
-.btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
+.btn.ok { background: var(--ok); border-color: var(--ok); color: var(--ok-ink); }
 .btn.sm { min-height: 34px; padding: .3em .75em; font-size: .875rem; border-radius: 8px; }
 .btn.block { width: 100%; }
 
