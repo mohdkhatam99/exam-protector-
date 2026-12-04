@@ -2,7 +2,7 @@ import {
   Env, HttpError, json, readJson, getCookie, cookie, randomToken, sha256, hashPassword, verifyPassword,
   randomPin, clientIp, rateLimited, rateHit, str, int,
 } from "../lib/util";
-import type { Database } from "../lib/db";
+import { isUniqueViolation, type Database } from "../lib/db";
 import {
   ExamRow, getExam, sweepExam, baseRemaining, attemptRemaining, finalizeAttempt, logEvent, examListIds, IN_EXAM_LISTS, perStudent,
 } from "../lib/exam";
@@ -594,6 +594,66 @@ async function updateScreen(req: Request, env: Env, id: number) {
   return json({ ok: true });
 }
 
+// ---------- admin users ----------
+// Every admin has the same rights. Any admin can add another, set another's password, or remove one.
+// You can't remove yourself, so there is always at least one admin left.
+
+const USERNAME_RE = /^[\p{L}\p{N}._@-]{3,40}$/u;
+
+async function listAdmins(env: Env, me: { id: number }) {
+  const { results } = await env.DB.prepare(
+    `SELECT a.id, a.username, a.created_at,
+            (SELECT COUNT(*) FROM admin_sessions s WHERE s.admin_id = a.id AND s.expires_at > ?) AS sessions
+     FROM admins a ORDER BY a.username`
+  )
+    .bind(Date.now())
+    .all<{ id: number; username: string; created_at: number; sessions: number }>();
+  return json(results.map((a) => ({ id: a.id, username: a.username, createdAt: a.created_at, signedIn: a.sessions > 0, you: a.id === me.id })));
+}
+
+function newPassword(v: unknown): string {
+  const pw = typeof v === "string" ? v : "";
+  if (pw.length < 8) throw new HttpError(400, "Password must be at least 8 characters");
+  if (pw.length > 200) throw new HttpError(400, "Password is too long");
+  return pw;
+}
+
+async function createAdmin(req: Request, env: Env) {
+  const body = await readJson(req);
+  const username = str(body.username, 40, "Username");
+  if (!USERNAME_RE.test(username)) throw new HttpError(400, "Username: 3–40 letters, digits, . _ - or @, no spaces");
+  const password = newPassword(body.password);
+  const taken = await env.DB.prepare("SELECT 1 FROM admins WHERE lower(username) = lower(?)").bind(username).first();
+  if (taken) throw new HttpError(409, "That username is already taken");
+  try {
+    await env.DB.prepare("INSERT INTO admins (username, password_hash, created_at) VALUES (?, ?, ?)")
+      .bind(username, await hashPassword(password), Date.now())
+      .run();
+  } catch (e) {
+    if (isUniqueViolation(e)) throw new HttpError(409, "That username is already taken");
+    throw e;
+  }
+  return json({ ok: true });
+}
+
+async function setAdminPassword(req: Request, env: Env, me: { id: number }, id: number) {
+  if (id === me.id) throw new HttpError(400, "Use “Change password” for your own account");
+  const password = newPassword((await readJson(req)).password);
+  const res = await env.DB.batch([
+    env.DB.prepare("UPDATE admins SET password_hash = ? WHERE id = ?").bind(await hashPassword(password), id),
+    env.DB.prepare("DELETE FROM admin_sessions WHERE admin_id = ?").bind(id), // sign them out everywhere
+  ]);
+  if (!res[0].meta.changes) throw new HttpError(404, "Admin not found");
+  return json({ ok: true });
+}
+
+async function deleteAdmin(env: Env, me: { id: number }, id: number) {
+  if (id === me.id) throw new HttpError(400, "You can't remove your own account");
+  const res = await env.DB.prepare("DELETE FROM admins WHERE id = ?").bind(id).run(); // sessions go with it (ON DELETE CASCADE)
+  if (!res.meta.changes) throw new HttpError(404, "Admin not found");
+  return json({ ok: true });
+}
+
 // ---------- router ----------
 
 export async function handleAdmin(req: Request, env: Env, path: string, url: URL): Promise<Response> {
@@ -609,6 +669,12 @@ export async function handleAdmin(req: Request, env: Env, path: string, url: URL
 
   if (m === "GET" && path === "me") return json({ username: admin.username });
   if (m === "POST" && path === "password") return changePassword(req, env, admin);
+  if (seg[0] === "admins") {
+    if (seg.length === 1 && m === "GET") return listAdmins(env, admin);
+    if (seg.length === 1 && m === "POST") return createAdmin(req, env);
+    if (Number.isInteger(id) && seg.length === 2 && m === "DELETE") return deleteAdmin(env, admin, id);
+    if (Number.isInteger(id) && seg[2] === "password" && m === "POST") return setAdminPassword(req, env, admin, id);
+  }
   if (m === "GET" && path === "overview") return overview(env);
   if (m === "POST" && path === "start-all") return startAll(env);
 

@@ -98,7 +98,9 @@ DATABASE_URL=postgres://localhost/exam_dev SEED_DEMO=1 ADMIN_PASSWORD=admin npm 
 - The admin account is created **on the first login**, from `ADMIN_USERNAME` (default `admin`) and `ADMIN_PASSWORD`.
 - After that the password lives (hashed, PBKDF2-SHA256) in the database. Change it from **Admin → Settings**. Changing it signs out other sessions.
 - The demo password `admin` is for testing only. Change it before a real exam.
-- Forgot the password? Delete the admin row, set a new `ADMIN_PASSWORD` in `.env`, restart, and log in:
+- **More admins**: Admin → Settings → **Admin users**. Any admin can add another admin (username + password), set another admin's password (this signs them out), or remove one. Every admin has the same rights. You can't remove your own account, so at least one admin always remains.
+- One admin forgot their password? Another admin sets a new one for them in **Admin users**.
+- All admins locked out? Delete the admin rows, set a new `ADMIN_PASSWORD` in `.env`, restart, and log in:
   ```bash
   psql "$DATABASE_URL" -c "DELETE FROM admins"
   docker compose up -d
@@ -225,6 +227,7 @@ The end-to-end tests cover:
 - create exam → enable → join with PIN → pick group and name → answer → refresh mid-exam → submit → name and mark appear on the board
 - two exams at once; wrong PIN; another exam's PIN; name already taken; one device in one exam only
 - tab-switch alert → 3 violations → lock → unlock → reset
+- admin users: add one, log in as them, set their password (signs them out), remove them; you can't remove yourself
 - auto-submit on timeout and rejection of late answers
 - the "No exam available" screen updating without a refresh
 - PIN rate limiting
