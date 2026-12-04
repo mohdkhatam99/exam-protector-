@@ -123,8 +123,13 @@
 
     // active attempt
     if (S.attemptId !== a.id) {
+      // A new attempt (e.g. the next student on this device) starts at question 1,
+      // not where the previous attempt left off.
       S.attemptId = a.id;
       S.questions = null;
+      S.answers = {};
+      S.cur = 0;
+      S.showGrid = false;
       S.gatePassed = false;
     }
     S.strikes = a.strikes;
