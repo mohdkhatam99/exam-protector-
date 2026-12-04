@@ -392,7 +392,23 @@ async function overview(env: Env) {
     e = await sweepExam(env.DB, e);
     cards.push({ ...examSummary(e), ...(await examCounts(env, e)) });
   }
-  return json({ exams: cards });
+  // Flagged students of these exams (same rule as the cards' "flagged" count), for the group filter.
+  const ids = JSON.stringify(results.map((e) => e.id));
+  const { results: flagged } = await env.DB.prepare(
+    `SELECT a.id AS "attemptId", a.exam_id AS "examId", e.title AS exam, a.student_name AS name, a.student_code AS code,
+            l.name AS "group", a.violations, a.locked
+     FROM attempts a JOIN exams e ON e.id = a.exam_id
+     LEFT JOIN list_students s ON s.id = a.list_student_id
+     LEFT JOIN student_lists l ON l.id = s.list_id
+     WHERE a.status = 'active' AND (a.locked = 1 OR a.violations > 0)
+       AND a.exam_id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v)
+     ORDER BY l.name, a.locked DESC, a.violations DESC, a.student_name`
+  ).bind(ids).all();
+  const { results: groups } = await env.DB.prepare(
+    `SELECT DISTINCT l.name FROM exam_lists x JOIN student_lists l ON l.id = x.list_id
+     WHERE x.exam_id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v) ORDER BY l.name`
+  ).bind(ids).all<{ name: string }>();
+  return json({ exams: cards, flagged, groups: groups.map((g) => g.name) });
 }
 
 async function monitor(env: Env, id: number, url: URL) {
@@ -426,16 +442,9 @@ async function monitor(env: Env, id: number, url: URL) {
       remainingMs: r.aid && r.status === "active" ? Math.max(0, attemptRemaining(e, { extra_ms: r.extra_ms })) : null,
     };
   });
-  // Each alert carries the group (student list) of the student it is about, for the group filter.
-  // Exam-wide alerts (exam started, paused…) and alerts of reset attempts have no group.
-  const EVENT_COLS = `SELECT ev.id, ev.kind, ev.level, ev.message, ev.created_at, l.name AS grp
-     FROM events ev
-     LEFT JOIN attempts a ON a.id = ev.attempt_id
-     LEFT JOIN list_students s ON s.id = a.list_student_id
-     LEFT JOIN student_lists l ON l.id = s.list_id`;
   const { results: events } = since
-    ? await env.DB.prepare(`${EVENT_COLS} WHERE ev.exam_id = ? AND ev.id > ? ORDER BY ev.id DESC LIMIT 200`).bind(id, since).all()
-    : await env.DB.prepare(`${EVENT_COLS} WHERE ev.exam_id = ? ORDER BY ev.id DESC LIMIT 100`).bind(id).all();
+    ? await env.DB.prepare("SELECT id, kind, level, message, created_at FROM events WHERE exam_id = ? AND id > ? ORDER BY id DESC LIMIT 200").bind(id, since).all()
+    : await env.DB.prepare("SELECT id, kind, level, message, created_at FROM events WHERE exam_id = ? ORDER BY id DESC LIMIT 100").bind(id).all();
   return json({ exam: examSummary(e), counts: await examCounts(env, e), questionCount: perStudent(e, qcount), students, events, now });
 }
 
