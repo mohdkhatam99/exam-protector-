@@ -40,6 +40,10 @@ td .row { flex-wrap: nowrap; }
 .grid2 { display: grid; gap: 16px; grid-template-columns: 1fr; }
 @media (min-width: 980px) { .grid2 { grid-template-columns: minmax(0, 1fr) 360px; } }
 .stack { display: grid; gap: 16px; align-content: start; }
+/* Settings: "Change password" and "Admin users" side by side on wide screens, stacked on phones */
+.settings-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: start; max-width: 1200px; }
+.settings-grid > * { min-width: 0; }
+@media (min-width: 980px) { .settings-grid { grid-template-columns: 400px minmax(0, 1fr); } }
 
 .pin { font-size: 2rem; font-weight: 800; letter-spacing: .25em; font-variant-numeric: tabular-nums; direction: ltr; }
 .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; margin: 0; }
