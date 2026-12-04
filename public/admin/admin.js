@@ -825,7 +825,32 @@
           <div class="field"><label for="n2">Repeat new password</label><input id="n2" type="password" minlength="8" autocomplete="new-password" required></div>
           <p class="error" id="perr"></p>
           <button class="btn primary">Change password</button></form>
-        <p class="muted small" style="margin-top:12px">Other signed-in admin sessions are signed out.</p></section>`;
+        <p class="muted small" style="margin-top:12px">Other signed-in admin sessions are signed out.</p></section>
+      <section class="card" style="max-width:720px;margin-top:16px"><h2>Admin users</h2>
+        <p class="muted small">Every admin can do everything, including adding and removing admins.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Username</th><th>Added</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody id="arows"><tr><td colspan="4" class="empty">Loading…</td></tr></tbody></table></div>
+        <h3 style="margin-top:16px">Add admin</h3>
+        <form id="af" autocomplete="off">
+          <div class="field"><label for="au">Username</label><input id="au" required minlength="3" maxlength="40" autocomplete="off"></div>
+          <div class="field"><label for="ap">Password (min. 8 characters)</label><input id="ap" type="password" minlength="8" autocomplete="new-password" required></div>
+          <p class="error" id="aerr"></p>
+          <button class="btn primary">Add admin</button></form></section>`;
+    loadAdmins();
+    document.getElementById("af").onsubmit = async (e) => {
+      e.preventDefault();
+      const err = document.getElementById("aerr");
+      try {
+        await call("POST", "/api/admin/admins", { username: document.getElementById("au").value.trim(), password: document.getElementById("ap").value });
+        e.target.reset();
+        err.textContent = "";
+        toast("Admin added");
+        loadAdmins();
+      } catch (x) {
+        err.textContent = x.message;
+      }
+    };
     document.getElementById("pf").onsubmit = async (e) => {
       e.preventDefault();
       const err = document.getElementById("perr");
@@ -840,6 +865,35 @@
         err.textContent = x.message;
       }
     };
+  }
+
+  async function loadAdmins() {
+    const rows = document.getElementById("arows");
+    if (!rows) return;
+    let admins;
+    try {
+      admins = await call("GET", "/api/admin/admins");
+    } catch (x) {
+      rows.innerHTML = `<tr><td colspan="4" class="empty">${esc(x.message)}</td></tr>`;
+      return;
+    }
+    rows.innerHTML = admins.map((a) => `<tr>
+        <td dir="auto"><b>${esc(a.username)}</b>${a.you ? ` <span class="badge primary">You</span>` : ""}</td>
+        <td>${esc(new Date(a.createdAt).toLocaleDateString())}</td>
+        <td>${a.signedIn ? `<span class="badge ok">Signed in</span>` : `<span class="badge">Signed out</span>`}</td>
+        <td>${a.you ? `<span class="muted small">Use “Change password”</span>` : `<div class="row">
+          <button class="btn sm" data-pw="${a.id}" data-name="${esc(a.username)}">Set password</button>
+          <button class="btn sm danger" data-del="${a.id}" data-name="${esc(a.username)}">Remove</button></div>`}</td>
+      </tr>`).join("");
+    rows.querySelectorAll("[data-pw]").forEach((b) => (b.onclick = async () => {
+      const pw = prompt(`New password for ${b.dataset.name} (min. 8 characters). They will be signed out.`);
+      if (pw === null) return;
+      if (await act(() => call("POST", `/api/admin/admins/${b.dataset.pw}/password`, { password: pw }), "Password set")) loadAdmins();
+    }));
+    rows.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
+      if (!confirm(`Remove admin “${b.dataset.name}”? They will be signed out and can't log in again.`)) return;
+      if (await act(() => call("DELETE", `/api/admin/admins/${b.dataset.del}`), "Admin removed")) loadAdmins();
+    }));
   }
 
   boot();

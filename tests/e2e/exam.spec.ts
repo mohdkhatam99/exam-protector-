@@ -652,3 +652,56 @@ test("installable app: manifest, icons, service worker, offline screen that reco
   await expect(page.locator("#net")).toBeHidden();
   await ctx.close();
 });
+
+test("admin users: add, log in as them, set their password, remove; you can't remove yourself", async ({ browser }) => {
+  const { ctx, page } = await adminLogin(browser);
+  await page.goto("/admin/#/settings");
+  await expect(page.locator("#arows")).toContainText("admin");
+  await expect(page.locator("#arows tr", { hasText: "admin" })).toContainText("You");
+
+  // add an admin from the Settings page
+  await page.fill("#au", "proctor1");
+  await page.fill("#ap", "proctor-pass-1");
+  await page.click("#af button");
+  await expect(page.locator(".toast")).toHaveText("Admin added");
+  const row = page.locator("#arows tr", { hasText: "proctor1" });
+  await expect(row).toBeVisible();
+
+  // same name in other letter case, short password, bad username
+  await page.fill("#au", "PROCTOR1");
+  await page.fill("#ap", "another-pass");
+  await page.click("#af button");
+  await expect(page.locator("#aerr")).toHaveText("That username is already taken");
+  expect((await ctx.request.post("/api/admin/admins", { data: { username: "x y z", password: "long-enough" } })).status()).toBe(400);
+  expect((await ctx.request.post("/api/admin/admins", { data: { username: "proctor2", password: "short" } })).status()).toBe(400);
+
+  // the new admin can log in and use the admin pages, but can't remove themselves
+  const p1 = await browser.newContext();
+  expect((await p1.request.post("/api/admin/login", { data: { username: "proctor1", password: "proctor-pass-1" } })).ok()).toBeTruthy();
+  expect((await p1.request.get("/api/admin/exams")).ok()).toBeTruthy();
+  const list = await (await p1.request.get("/api/admin/admins")).json();
+  const me = list.find((a: any) => a.you);
+  expect(me.username).toBe("proctor1");
+  expect((await p1.request.delete(`/api/admin/admins/${me.id}`)).status()).toBe(400);
+  await expect(row).toContainText("Signed out");
+  await page.reload();
+  await expect(page.locator("#arows tr", { hasText: "proctor1" })).toContainText("Signed in");
+
+  // setting their password signs them out; the new password works
+  page.removeAllListeners("dialog");
+  page.on("dialog", (d) => d.accept(d.type() === "prompt" ? "new-proctor-pass" : undefined));
+  await page.locator("#arows tr", { hasText: "proctor1" }).getByRole("button", { name: "Set password" }).click();
+  await expect(page.locator(".toast")).toHaveText("Password set");
+  expect((await p1.request.get("/api/admin/me")).status()).toBe(401);
+  expect((await p1.request.post("/api/admin/login", { data: { username: "proctor1", password: "proctor-pass-1" } })).status()).toBe(401);
+  expect((await p1.request.post("/api/admin/login", { data: { username: "proctor1", password: "new-proctor-pass" } })).ok()).toBeTruthy();
+
+  // removing them signs them out and they can't log in again
+  await page.locator("#arows tr", { hasText: "proctor1" }).getByRole("button", { name: "Remove" }).click();
+  await expect(page.locator(".toast")).toHaveText("Admin removed");
+  await expect(page.locator("#arows")).not.toContainText("proctor1");
+  expect((await p1.request.get("/api/admin/me")).status()).toBe(401);
+  expect((await p1.request.post("/api/admin/login", { data: { username: "proctor1", password: "new-proctor-pass" } })).status()).toBe(401);
+  await p1.close();
+  await ctx.close();
+});
