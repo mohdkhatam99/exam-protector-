@@ -177,8 +177,10 @@ test("two exams at once, wrong PIN, PIN of another exam, name taken, one device 
   await board.addInitScript(() => localStorage.setItem("ep_screen_name", "Screen T2"));
   await board.goto("/board/");
   await expect(board.locator(".col")).toHaveCount(2);
-  await expect(board.locator(".r", { hasText: "Omar Yousef" }).locator(".tag")).toHaveText("Biology");
-  await expect(board.locator(".r", { hasText: "Hana Khalil" }).locator(".tag")).toHaveText("Geography");
+  // each student is listed in their own exam's column (the column header names the exam)
+  await expect(board.locator(".col", { hasText: "Biology" }).locator(".r", { hasText: "Omar Yousef" })).toBeVisible();
+  await expect(board.locator(".col", { hasText: "Geography" }).locator(".r", { hasText: "Hana Khalil" })).toBeVisible();
+  await expect(board.locator(".col", { hasText: "Biology" }).locator(".r", { hasText: "Hana Khalil" })).toHaveCount(0);
 
   await control(admin, bio.id, "end");
   await control(admin, geo.id, "end");

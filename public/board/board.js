@@ -2,6 +2,9 @@
   const { esc, api, poller } = EP;
   const KEY = "ep_screen_name";
   const FRESH_MS = 30_000;
+  const MIN_ROWS = 15; // every column shows at least this many names at once (longer lists auto-scroll)
+  const MAX_ROW_PX = 64; // don't let names get huge when the screen is very tall
+  const MIN_ROW_PX = 18; // never smaller than this; longer names are cut with "…" instead
   const $board = document.getElementById("board");
   let name = null;
   try { name = localStorage.getItem(KEY); } catch {}
@@ -94,16 +97,14 @@
         ? `<div class="center"><div><h1>Results coming soon</h1><p>Please check back shortly</p></div></div>`
         : `<div class="center"><div><h1>Waiting for results…</h1></div></div>`);
     }
-    const multi = exams.length > 1;
     let shown;
     if (screen.mode === "split") shown = exams.slice(0, 4);
     else if (screen.mode === "rotate") shown = [exams[rotateIdx % exams.length]];
     else shown = [exams[0]];
 
     const n = shown.length;
-    const rowSize = n === 1 ? "4.6vh" : n === 2 ? "3.9vh" : "3.1vh";
-    const titleSize = n === 1 ? "6.5vh" : n === 2 ? "5vh" : "3.8vh";
-    $board.style.setProperty("--row", rowSize);
+    // narrower columns get smaller titles (each column's header names its exam)
+    const titleSize = n === 1 ? "5.5vh" : n === 2 ? "4.6vh" : n === 3 ? "3.8vh" : "3.2vh";
     $board.style.setProperty("--title", titleSize);
 
     paint(n, shown.map((e) => `
@@ -114,7 +115,6 @@
         ${e.results.length ? `<div class="list">${e.results.map((r) => `
           <div class="r ${r.at > now - FRESH_MS ? "fresh" : ""}">
             <span class="n" dir="auto"><bdi>${esc(r.name)}</bdi></span>
-            ${multi ? `<span class="tag" dir="auto">${esc(e.title)}</span>` : ""}
             <span class="sep">–</span><span class="m">${r.score}/${r.max}</span>
           </div>`).join("")}</div>` : `<div class="waiting">Waiting for results…</div>`}
       </section>`).join(""));
@@ -126,11 +126,43 @@
     $board.querySelectorAll(".col").forEach((c) => (pos[c.dataset.exam] = c.querySelector(".list")?.scrollTop || 0));
     $board.className = `board cols-${Math.min(cols, 4)}`;
     $board.innerHTML = html;
+    fitRows();
     $board.querySelectorAll(".col").forEach((c) => {
       const l = c.querySelector(".list");
       if (l && pos[c.dataset.exam]) l.scrollTop = pos[c.dataset.exam];
     });
   }
+
+  // Size the name rows so that
+  //  1. MIN_ROWS rows fit in the shortest column (a row is font-size × 1.6 + 1px, see .r in board.css), and
+  //  2. the longest name fits on its line, where the columns are narrow (names that still don't fit at
+  //     MIN_ROW_PX are cut with "…").
+  // Measuring every row is fine: this runs only when the list changes or the window is resized.
+  function fitRows() {
+    const cols = [...$board.querySelectorAll(".col")];
+    if (!cols.length) return;
+    // list height = column height − header height (the header doesn't depend on --row)
+    const avail = Math.min(...cols.map((c) => c.clientHeight - (c.querySelector(".col-head")?.offsetHeight || 0)));
+    if (avail <= 0) return;
+    const fitHeight = Math.max(MIN_ROW_PX, Math.min(MAX_ROW_PX, Math.floor((avail / MIN_ROWS - 1) / 1.6)));
+    const names = [...$board.querySelectorAll(".r .n")];
+    const fits = (px) => {
+      $board.style.setProperty("--row", px + "px");
+      return names.every((n) => n.scrollWidth <= n.clientWidth + 1);
+    };
+    if (fits(fitHeight)) return;
+    // largest size between MIN_ROW_PX and fitHeight where every name fits (binary search)
+    let lo = MIN_ROW_PX, hi = fitHeight - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (fits(mid)) lo = mid;
+      else hi = mid - 1;
+    }
+    $board.style.setProperty("--row", lo + "px");
+  }
+  window.addEventListener("resize", () => {
+    fitRows();
+  });
 
   function setupRotation(screen) {
     const want = screen.mode === "rotate" ? screen.rotateSec : 0;
