@@ -593,10 +593,14 @@
     let lastEventId = 0;
     let events = [];
     let firstLoad = true;
+    let group = ""; // "" = all groups; kept across the live refresh
+    let lastD = null;
     $view.innerHTML = `<div class="page-head"><a class="crumb" href="#/overview">‹ Overview</a><h1 id="mt" dir="auto">Live monitor</h1><span id="mst"></span>
         <span class="spacer"></span><span class="clock" id="mclock" data-ms="">--:--</span></div>
       <div class="row" id="mctl" style="margin-bottom:14px"></div>
       <div class="stats" id="mcounts" style="grid-template-columns:repeat(4,1fr);max-width:640px;margin-bottom:16px"></div>
+      <div class="row" style="align-items:center;margin-bottom:12px"><label for="mgrp" class="muted small">Group</label>
+        <select id="mgrp" aria-label="Show one group" style="width:auto;min-width:200px"><option value="">All groups</option></select></div>
       <div class="grid2">
         <div class="table-wrap"><table>
           <thead><tr><th>Student</th><th>Group</th><th>Status</th><th>Answered</th><th>Warnings</th><th>Time left</th><th>Actions</th></tr></thead>
@@ -641,7 +645,34 @@
         <div class="stat"><b>${c.submitted}</b><span>submitted</span></div>
         <div class="stat ${c.flagged ? "warn" : ""}"><b>${c.flagged}</b><span>flagged</span></div>`;
 
-      document.getElementById("mrows").innerHTML = d.students.length ? d.students.map((s) => {
+      // Group drop-down: one option per group linked to this exam.
+      const groups = [...new Set(d.students.map((s) => s.group).filter(Boolean))].sort();
+      const sel = document.getElementById("mgrp");
+      if (sel.dataset.groups !== JSON.stringify(groups)) {
+        sel.dataset.groups = JSON.stringify(groups);
+        if (group && !groups.includes(group)) group = "";
+        sel.innerHTML = `<option value="">All groups</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
+        sel.value = group;
+      }
+      lastD = d;
+      drawRows();
+
+      if (d.events.length) {
+        const fresh = d.events.slice().reverse();
+        lastEventId = Math.max(lastEventId, ...fresh.map((x) => x.id));
+        events = fresh.reverse().map((x) => ({ ...x, isNew: !firstLoad })).concat(events.map((x) => ({ ...x, isNew: false }))).slice(0, 300);
+        drawFeed();
+      }
+      firstLoad = false;
+    };
+
+    // Students of the chosen group (all when none is chosen).
+    function drawRows() {
+      const d = lastD, e = d.exam;
+      const rowsEl = document.getElementById("mrows");
+      if (!rowsEl) return;
+      const list = group ? d.students.filter((s) => s.group === group) : d.students;
+      rowsEl.innerHTML = list.length ? list.map((s) => {
         const a = s.attemptId;
         const acts = !a ? "" : [
           s.status === "submitted" ? "" : s.status === "locked" ? `<button class="btn sm" data-x="unlock" data-id="${a}">🔓 Unlock</button>` : `<button class="btn sm" data-x="lock" data-id="${a}">🔒 Lock</button>`,
@@ -656,18 +687,20 @@
           <td class="num">${s.violations ? `<span class="badge warn">${s.violations}</span>` : "0"}</td>
           <td class="num" dir="ltr">${s.remainingMs !== null && e.state !== "idle" ? fmtTime(s.remainingMs) : "–"}${s.extraMin ? ` <span class="muted small">(+${s.extraMin})</span>` : ""}</td>
           <td><div class="row">${acts}</div></td></tr>`;
-      }).join("") : `<tr><td colspan="7" class="empty">No student list linked to this exam.</td></tr>`;
+      }).join("") : `<tr><td colspan="7" class="empty">${d.students.length ? "No students in this group." : "No student list linked to this exam."}</td></tr>`;
       document.querySelectorAll("#mrows [data-x]").forEach((b) => (b.onclick = () => studentAction(b.dataset.x, b.dataset.id, b.dataset.name)));
+    }
 
-      if (d.events.length) {
-        const fresh = d.events.slice().reverse();
-        lastEventId = Math.max(lastEventId, ...fresh.map((x) => x.id));
-        events = fresh.reverse().map((x) => ({ ...x, isNew: !firstLoad })).concat(events.map((x) => ({ ...x, isNew: false }))).slice(0, 300);
-        const feed = document.getElementById("feed");
-        feed.innerHTML = events.map((x) => `<div class="ev ${x.level} ${x.isNew ? "new" : ""}" dir="auto">${esc(x.message)}<time>${new Date(x.created_at).toLocaleTimeString()}</time></div>`).join("");
-      }
-      firstLoad = false;
-    };
+    // Alerts of the chosen group; exam-wide alerts (started, paused…) show under every group.
+    function drawFeed() {
+      const feed = document.getElementById("feed");
+      if (!feed) return;
+      const shown = group ? events.filter((x) => !x.grp || x.grp === group) : events;
+      feed.innerHTML = shown.length
+        ? shown.map((x) => `<div class="ev ${x.level} ${x.isNew ? "new" : ""}" dir="auto">${esc(x.message)}<time>${new Date(x.created_at).toLocaleTimeString()}</time></div>`).join("")
+        : `<p class="muted">${events.length ? "No alerts for this group." : "No alerts yet."}</p>`;
+    }
+    document.getElementById("mgrp").onchange = (ev) => { group = ev.target.value; if (lastD) drawRows(); drawFeed(); };
 
     async function studentAction(x, attemptId, name) {
       if (x === "reset" && !confirm(`Reset ${name}? Their attempt and answers are deleted and the name becomes free to pick again.`)) return;
