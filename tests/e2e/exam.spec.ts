@@ -707,3 +707,33 @@ test("admin users: add, log in as them, set their password, remove; you can't re
   await p1.close();
   await ctx.close();
 });
+
+test("the next student on the same device starts at question 1, not where the previous student stopped", async ({ browser }) => {
+  const { ctx: admin } = await adminLogin(browser);
+  const qs = [1, 2, 3, 4].map((n) => ({ type: "mcq", text: `Shared device Q${n}: pick Correct`, options: ["Wrong", "Correct"], correct: 1 }));
+  const ex = await createExam(admin, "Shared Device Exam", { listIds: [9001], questions: qs });
+  await control(admin, ex.id, "start");
+
+  // First student goes to the last question and submits from there.
+  const page = await newStudent(browser);
+  await joinAs(page, "Shared Device Exam", ex.pin, "Ali Hassan");
+  await startAnswering(page);
+  for (let i = 0; i < 4; i++) {
+    await choose(page, "Correct");
+    await expect(page.locator("#save")).toHaveText(/تم حفظ/);
+    if (i < 3) await page.click("#next");
+  }
+  await expect(page.locator(".qnum")).toContainText("السؤال 4 من 4");
+  await page.click("#submit");
+  await expect(page.getByText("تم تسليم اختبارك ✅")).toBeVisible();
+  await page.click("#done");
+
+  // Second student on the same page: must start at question 1 with no answers carried over.
+  await joinAs(page, "Shared Device Exam", ex.pin, "Sara Ahmed");
+  await startAnswering(page);
+  await expect(page.locator(".qnum")).toContainText("السؤال 1 من 4");
+  await expect(page.locator("#submit")).toHaveCount(0);
+  await expect(page.locator(".opt[aria-checked='true']")).toHaveCount(0);
+  await page.context().close();
+  await admin.close();
+});

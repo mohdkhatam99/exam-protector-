@@ -123,8 +123,13 @@
 
     // active attempt
     if (S.attemptId !== a.id) {
+      // A new attempt (e.g. the next student on the same device): start from question 1 with
+      // nothing carried over from the previous student.
       S.attemptId = a.id;
       S.questions = null;
+      S.answers = {};
+      S.cur = 0;
+      S.showGrid = false;
       S.gatePassed = false;
     }
     S.strikes = a.strikes;
