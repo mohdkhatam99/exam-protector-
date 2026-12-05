@@ -323,7 +323,7 @@
     $view.innerHTML = `
       <div class="page-head"><a class="crumb" href="#/exams">‹ Exams</a><h1 dir="auto">${esc(e.title)}</h1>${stateBadge(e.state)}<span class="spacer"></span>
         <a class="btn" href="#/monitor/${id}">Live monitor</a><a class="btn" href="#/results/${id}">Results</a></div>
-      <div class="grid2">
+      <div class="grid2 exam-grid">
         <div class="stack">
           <section class="card">
             <div class="row"><h2 style="margin:0">Question bank <span class="muted" id="qcount"></span></h2><span class="spacer"></span>
@@ -373,7 +373,7 @@
               <button class="btn primary block">Save settings</button>
             </form>
           </section>
-          <section class="card">
+          <section class="card danger-zone">
             <h2>Danger zone</h2>
             <div class="row"><button class="btn" id="dup">Duplicate exam</button><button class="btn danger" id="reset">Reset exam</button><button class="btn danger" id="del">Delete exam</button></div>
             <p class="muted small"><b>Duplicate</b> makes a new exam with the same questions, lists and settings and a new PIN (for a repeat sitting; results stay separate). <b>Reset</b> clears all attempts, answers and alerts and returns the exam to “not started”.</p>
@@ -646,11 +646,11 @@
       <div class="stats" id="mcounts" style="grid-template-columns:repeat(4,1fr);max-width:640px;margin-bottom:16px"></div>
       <div class="row" style="align-items:center;margin-bottom:12px"><label for="mgrp" class="muted small">Group</label>
         <select id="mgrp" aria-label="Show one group" style="width:auto;min-width:200px"><option value="">All groups</option></select></div>
-      <div class="grid2">
+      <div class="grid2 monitor-grid">
         <div class="table-wrap"><table>
           <thead><tr><th>Student</th><th>Group</th><th>Status</th><th>Answered</th><th>Warnings</th><th>Time left</th><th>Actions</th></tr></thead>
           <tbody id="mrows"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody></table></div>
-        <section class="card"><h2>Alerts</h2><div class="feed" id="feed"><p class="muted">No alerts yet.</p></div></section>
+        <section class="card alerts"><h2>Alerts</h2><div class="feed" id="feed"><p class="muted">No alerts yet.</p></div></section>
       </div>`;
 
     const statusBadge = (s) => ({
