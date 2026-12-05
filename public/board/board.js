@@ -191,7 +191,7 @@
       }
       if (t < s.pauseUntil) return;
       if (s.atEnd) {
-        // jump back to the top (newest) after pausing at the bottom
+        // jump back to the top (oldest) after pausing at the bottom, where the newest names are
         s.atEnd = false;
         s.pos = 0;
         l.scrollTop = 0;

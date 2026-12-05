@@ -55,6 +55,9 @@ async function feed(env: Env, url: URL) {
         `SELECT id, student_name, student_code, score, max_score, submitted_at FROM attempts
          WHERE exam_id = ? AND status = 'submitted' ORDER BY submitted_at DESC, id DESC LIMIT 1000`
       ).bind(e.id).all<any>();
+      // The query takes the newest 1000; the board lists them oldest first, so each new name joins at
+      // the bottom and the names already on screen don't move down.
+      subs.reverse();
       exams.push({
         id: e.id,
         title: e.title,
