@@ -121,15 +121,15 @@
   }
 
   function paint(cols, html) {
-    // keep scroll positions across re-renders
-    const pos = {};
-    $board.querySelectorAll(".col").forEach((c) => (pos[c.dataset.exam] = c.querySelector(".list")?.scrollTop || 0));
+    // (scroll positions carry across re-renders: see scrollLoop)
     $board.className = `board cols-${Math.min(cols, 4)}`;
     $board.innerHTML = html;
     fitRows();
     $board.querySelectorAll(".col").forEach((c) => {
       const l = c.querySelector(".list");
-      if (l && pos[c.dataset.exam]) l.scrollTop = pos[c.dataset.exam];
+      const st = scrollState.get(c.dataset.exam);
+      // no blank frame at the top before the next scroll step (unless scrollLoop will start this column over)
+      if (l && st && performance.now() - st.seenAt <= 1000) { st.el = l; l.scrollTop = st.pos; }
     });
   }
 
@@ -179,15 +179,32 @@
   }
 
   // ---------- slow auto-scroll for long lists ----------
-  const scrollState = new WeakMap();
+  // The board redraws its lists whenever a result comes in (or a name stops being "fresh"), so the
+  // scroll state is kept per exam, not per list element: a redraw carries on scrolling from the same
+  // place instead of pausing. A column not on screen for a while (rotate mode) starts again from the top.
+  const scrollState = new Map(); // exam id -> { el, pos, pauseUntil, atEnd, seenAt }
   function scrollLoop(t) {
-    $board.querySelectorAll(".list").forEach((l) => {
+    $board.querySelectorAll(".col").forEach((c) => {
+      const l = c.querySelector(".list");
+      if (!l) return;
       const max = l.scrollHeight - l.clientHeight;
+      let s = scrollState.get(c.dataset.exam);
+      if (!s || t - s.seenAt > 1000) {
+        s = { el: l, pos: 0, pauseUntil: t + 4000, atEnd: false, seenAt: t };
+        l.scrollTop = 0;
+        scrollState.set(c.dataset.exam, s);
+      }
+      s.seenAt = t;
+      if (s.el !== l) {
+        // redrawn: put the new list where the old one was and keep going
+        s.el = l;
+        l.scrollTop = s.pos;
+      }
       if (max <= 2) return;
-      let s = scrollState.get(l);
-      if (!s) {
-        s = { pauseUntil: t + 4000, pos: l.scrollTop };
-        scrollState.set(l, s);
+      if (s.atEnd && s.pos < max - 2) {
+        // new names came in at the bottom while resting there: scroll on to them now
+        s.atEnd = false;
+        s.pauseUntil = t;
       }
       if (t < s.pauseUntil) return;
       if (s.atEnd) {
@@ -198,9 +215,8 @@
         s.pauseUntil = t + 4000;
         return;
       }
-      s.pos += 0.5; // ≈30 px/s at 60 fps
+      s.pos = Math.min(s.pos + 0.5, max); // ≈30 px/s at 60 fps
       if (s.pos >= max) {
-        s.pos = max;
         s.pauseUntil = t + 3000;
         s.atEnd = true;
       }
