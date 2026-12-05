@@ -431,7 +431,9 @@ async function overview(env: Env) {
     }));
   }
   const groups = [...new Set(byGroup.map((g) => g.group))].sort((a, b) => a.localeCompare(b));
-  return json({ exams: cards, flagged, groups });
+  // Every group that exists, so a device can forget a remembered group that was deleted or renamed.
+  const { results: all } = await env.DB.prepare("SELECT DISTINCT name FROM student_lists").all<{ name: string }>();
+  return json({ exams: cards, flagged, groups, allGroups: all.map((r) => r.name) });
 }
 
 async function monitor(env: Env, id: number, url: URL) {

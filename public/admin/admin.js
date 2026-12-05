@@ -160,6 +160,12 @@
       const box = document.getElementById("flagbox");
       box.hidden = !exams.length;
       const sel = document.getElementById("fgrp");
+      // The remembered group no longer exists (deleted or renamed): forget it and show all groups.
+      if (group && d.allGroups && !d.allGroups.includes(group)) {
+        group = "";
+        saveGroup("");
+        sel.dataset.groups = "";
+      }
       if (sel.dataset.groups !== JSON.stringify(d.groups)) {
         sel.dataset.groups = JSON.stringify(d.groups);
         // A remembered group with no open exam right now stays chosen, so the device keeps its group.
