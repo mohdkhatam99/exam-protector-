@@ -13,6 +13,15 @@
 #nav a:hover { background: var(--surface-2); color: var(--text); }
 #nav a.active { background: var(--primary-soft); color: var(--primary); }
 #view { max-width: 1280px; margin: 0 auto; padding: 20px 16px 60px; }
+/* Phones: the sticky top bar stays two short rows (logo + Sign out, then the menu as one line that
+   scrolls sideways) instead of a tall block of stacked links that covers a third of the screen. */
+@media (max-width: 979px) {
+  .topbar { gap: 6px 10px; padding: 8px 12px; }
+  #who { margin-inline-start: auto; }
+  #nav { order: 3; flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  #nav a { white-space: nowrap; padding: 6px 10px; }
+  #view { padding: 14px 12px 60px; }
+}
 
 .page-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .page-head h1 { margin: 0; }
@@ -40,6 +49,18 @@ td .row { flex-wrap: nowrap; }
 .grid2 { display: grid; gap: 16px; grid-template-columns: 1fr; }
 @media (min-width: 980px) { .grid2 { grid-template-columns: minmax(0, 1fr) 360px; } }
 .stack { display: grid; gap: 16px; align-content: start; }
+/* Phones (one column): the side panel's controls come before the long lists, not after them.
+   Exam page: Exam control, PIN, Settings → Question bank → Danger zone.
+   Live monitor: Alerts (in a short box that scrolls) → Students. */
+@media (max-width: 979px) {
+  .exam-grid { display: flex; flex-direction: column; }
+  .exam-grid > .stack { display: contents; }
+  .exam-grid > .stack:last-child > section { order: -1; }
+  .exam-grid > .stack:last-child > .danger-zone { order: 1; }
+  .monitor-grid { display: flex; flex-direction: column; }
+  .monitor-grid > .alerts { order: -1; }
+  .monitor-grid > .alerts .feed { max-height: 30vh; }
+}
 /* Settings: "Change password" and "Admin users" side by side on wide screens, stacked on phones */
 .settings-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: start; max-width: 1200px; }
 .settings-grid > * { min-width: 0; }
