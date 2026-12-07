@@ -97,9 +97,20 @@
         ? `<div class="center"><div><h1>Results coming soon</h1><p>Please check back shortly</p></div></div>`
         : `<div class="center"><div><h1>Waiting for results…</h1></div></div>`);
     }
+    // Rotate pages: one exam per page; split by group, that exam's groups side by side (up to 4).
+    const pages = [];
+    if (screen.mode === "rotate") {
+      for (const e of exams) {
+        const last = pages[pages.length - 1];
+        const examId = String(e.id).split(":")[0];
+        if (screen.splitBy === "group" && last && last.examId === examId && last.cols.length < 4) last.cols.push(e);
+        else pages.push({ examId, cols: [e] });
+      }
+    }
+    const page = pages.length ? rotateIdx % pages.length : 0;
     let shown;
     if (screen.mode === "split") shown = exams.slice(0, 4);
-    else if (screen.mode === "rotate") shown = [exams[rotateIdx % exams.length]];
+    else if (screen.mode === "rotate") shown = pages[page].cols;
     else shown = [exams[0]];
 
     const n = shown.length;
@@ -111,7 +122,7 @@
       <section class="col" data-exam="${esc(e.id)}">
         <div class="col-head"><h1 dir="auto">${esc(e.title)}</h1>
           ${e.group ? `<span class="group" dir="auto">${esc(e.group)}</span>` : ""}
-          ${screen.mode === "rotate" && exams.length > 1 ? `<span class="dots">${exams.map((_, i) => `<i class="${i === rotateIdx % exams.length ? "on" : ""}"></i>`).join("")}</span>` : ""}
+          ${pages.length > 1 ? `<span class="dots">${pages.map((_, i) => `<i class="${i === page ? "on" : ""}"></i>`).join("")}</span>` : ""}
           <span class="count">${e.results.length} submitted</span></div>
         ${e.results.length ? `<div class="list">${e.results.map((r) => `
           <div class="r ${r.at > now - FRESH_MS ? "fresh" : ""}">
