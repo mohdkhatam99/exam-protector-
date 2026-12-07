@@ -4,7 +4,7 @@ import {
 } from "../lib/util";
 import { isUniqueViolation, type Database } from "../lib/db";
 import {
-  ExamRow, getExam, sweepExam, baseRemaining, attemptRemaining, finalizeAttempt, logEvent, examListIds, IN_EXAM_LISTS, perStudent,
+  ExamRow, getExam, sweepExam, baseRemaining, attemptRemaining, finalizeAttempt, logEvent, examListIds, IN_EXAM_LISTS, CURRENT, roster, saveRoster, perStudent,
 } from "../lib/exam";
 
 const SESSION_COOKIE = "ep_admin";
@@ -297,9 +297,12 @@ async function control(req: Request, env: Env, me: Me, id: number) {
       // Back to the waiting room for students who have not sat it yet. Submitted marks are kept,
       // and those students stay locked out unless the admin resets them one by one.
       if (e.state !== "ended") throw new HttpError(409, "Only an ended exam can be reopened");
-      await db.prepare(
-        "UPDATE exams SET state = 'idle', enabled = 1, started_at = NULL, paused_at = NULL, paused_total_ms = 0, ended_at = NULL WHERE id = ? AND state = 'ended'"
-      ).bind(id).run();
+      await db.batch([
+        db.prepare(
+          "UPDATE exams SET state = 'idle', enabled = 1, started_at = NULL, paused_at = NULL, paused_total_ms = 0, ended_at = NULL WHERE id = ? AND state = 'ended'"
+        ).bind(id),
+        db.prepare("DELETE FROM exam_roster WHERE exam_id = ?").bind(id), // open again: back to the lists as they are
+      ]);
       await logEvent(db, id, null, "exam_reopened", "info", `🔁 ${e.title} reopened – submitted marks are kept`);
       break;
     }
@@ -309,6 +312,7 @@ async function control(req: Request, env: Env, me: Me, id: number) {
         db.prepare("DELETE FROM answers WHERE attempt_id IN (SELECT id FROM attempts WHERE exam_id = ?)").bind(id),
         db.prepare("DELETE FROM attempts WHERE exam_id = ?").bind(id),
         db.prepare("DELETE FROM events WHERE exam_id = ?").bind(id),
+        db.prepare("DELETE FROM exam_roster WHERE exam_id = ?").bind(id),
         db.prepare("UPDATE exams SET state = 'idle', started_at = NULL, paused_at = NULL, paused_total_ms = 0, ended_at = NULL WHERE id = ?").bind(id),
       ]);
       break;
@@ -344,8 +348,11 @@ async function control2(db: Database, e: ExamRow, action: string, now: number) {
     if (e.state === "ended") throw new HttpError(409, "Exam already ended");
     if (e.state === "idle") throw new HttpError(409, "Exam has not started");
     const pausedExtra = e.state === "paused" ? now - (e.paused_at ?? now) : 0;
-    await db.prepare("UPDATE exams SET state = 'ended', ended_at = ?, paused_at = NULL, paused_total_ms = paused_total_ms + ? WHERE id = ?")
-      .bind(now, pausedExtra, e.id).run();
+    await db.batch([
+      db.prepare("UPDATE exams SET state = 'ended', ended_at = ?, paused_at = NULL, paused_total_ms = paused_total_ms + ? WHERE id = ?")
+        .bind(now, pausedExtra, e.id),
+      saveRoster(db, e.id),
+    ]);
     await logEvent(db, e.id, null, "exam_ended", "info", `⏹ ${e.title} ended by admin`);
     const ended = (await getExam(db, e.id))!;
     await sweepExam(db, ended, now);
@@ -388,7 +395,7 @@ async function examCounts(env: Env, e: ExamRow) {
      FROM attempts a WHERE a.exam_id = ?`
   ).bind(e.id).first<{ joined: number; submitted: number | null; flagged: number | null; active: number | null }>();
   const total =
-    (await env.DB.prepare(`SELECT COUNT(*) AS n FROM list_students s WHERE ${IN_EXAM_LISTS}`).bind(e.id).first<{ n: number }>())?.n || 0;
+    (await env.DB.prepare(`SELECT COUNT(*) AS n FROM (${roster(e)}) s`).first<{ n: number }>())?.n || 0;
   return { total, joined: c?.joined || 0, submitted: c?.submitted || 0, flagged: c?.flagged || 0, active: c?.active || 0 };
 }
 
@@ -397,8 +404,10 @@ async function overview(env: Env) {
     "SELECT * FROM exams WHERE enabled = 1 OR state IN ('running','paused') ORDER BY created_at, id"
   ).all<ExamRow>();
   const cards = [];
+  const swept: ExamRow[] = [];
   for (let e of results) {
     e = await sweepExam(env.DB, e);
+    swept.push(e);
     cards.push({ ...examSummary(e), ...(await examCounts(env, e)) });
   }
   // Flagged students of these exams (same rule as the cards' "flagged" count), for the group filter.
@@ -414,17 +423,17 @@ async function overview(env: Env) {
      ORDER BY l.name, a.locked DESC, a.violations DESC, a.student_name`
   ).bind(ids).all();
   // Each exam's groups with that group's own numbers, so the page can show one group's view of every exam.
-  const { results: byGroup } = await env.DB.prepare(
-    `SELECT x.exam_id AS "examId", l.name AS "group", COUNT(s.id) AS total, COUNT(a.id) AS joined,
+  // (each exam's students as in roster(); a student who joined counts in the group they joined from)
+  const { results: byGroup } = swept.length ? await env.DB.prepare(
+    `SELECT s.exam_id AS "examId", COALESCE(a.group_name, s.grp) AS "group", COUNT(*) AS total, COUNT(a.id) AS joined,
             COUNT(a.id) FILTER (WHERE a.status = 'submitted') AS submitted,
             COUNT(a.id) FILTER (WHERE a.status = 'active' AND (a.locked = 1 OR a.violations > 0)) AS flagged,
             COUNT(a.id) FILTER (WHERE a.status = 'active') AS active
-     FROM exam_lists x JOIN student_lists l ON l.id = x.list_id
-     JOIN list_students s ON s.list_id = l.id
-     LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = x.exam_id
-     WHERE x.exam_id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v)
-     GROUP BY x.exam_id, l.name ORDER BY l.name`
-  ).bind(ids).all<{ examId: number; group: string; total: number; joined: number; submitted: number; flagged: number; active: number }>();
+     FROM (${swept.map((e) => `SELECT ${Number(e.id)}::bigint AS exam_id, r.* FROM (${roster(e)}) r`).join(" UNION ALL ")}) s
+     LEFT JOIN attempts a ON a.list_student_id = s.sid AND a.exam_id = s.exam_id
+     GROUP BY 1, 2 ORDER BY 2`
+  ).all<{ examId: number; group: string; total: number; joined: number; submitted: number; flagged: number; active: number }>()
+    : { results: [] };
   for (const c of cards as any[]) {
     c.groups = byGroup.filter((g) => Number(g.examId) === Number(c.id)).map(({ examId, ...g }) => ({
       ...g, total: Number(g.total), joined: Number(g.joined), submitted: Number(g.submitted), flagged: Number(g.flagged), active: Number(g.active),
@@ -442,14 +451,16 @@ async function monitor(env: Env, id: number, url: URL) {
   const now = Date.now();
   const since = Number(url.searchParams.get("since") || 0);
   const { results: rows } = await env.DB.prepare(
-    `SELECT s.id AS sid, s.name, s.student_code AS code, l.name AS grp,
+    // A student who joined is shown as they were then (name, ID, group); the others as the list is now.
+    `SELECT s.sid, COALESCE(a.student_name, s.name) AS name, CASE WHEN a.id IS NULL THEN s.code ELSE a.student_code END AS code,
+            COALESCE(a.group_name, s.grp) AS grp,
             a.id AS aid, a.status, a.locked, a.violations, a.strikes, a.extra_ms, a.score, a.max_score,
             a.last_seen, a.submitted_at, a.submit_reason,
             (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id AND x.choice IS NOT NULL) AS answered
-     FROM list_students s JOIN student_lists l ON l.id = s.list_id
-     LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
-     WHERE ${IN_EXAM_LISTS} ORDER BY l.name, s.list_id, s.position`
-  ).bind(id, id).all<any>();
+     FROM (${roster(e)}) s
+     LEFT JOIN attempts a ON a.list_student_id = s.sid AND a.exam_id = ?
+     ORDER BY s.grp, s.list_id, s.pos`
+  ).bind(id).all<any>();
   const qcount = (await env.DB.prepare("SELECT COUNT(*) AS n FROM questions WHERE exam_id = ?").bind(id).first<{ n: number }>())?.n || 0;
   const students = rows.map((r) => {
     let status = "not_joined";
@@ -535,12 +546,16 @@ async function buildResults(env: Env, e: ExamRow, onlyAttempt?: number) {
   const { results: qs } = await env.DB.prepare("SELECT id, position, text, options, correct FROM questions WHERE exam_id = ? ORDER BY position")
     .bind(id).all<any>();
   const { results: rows } = await env.DB.prepare(
-    `SELECT s.name, s.student_code AS code, l.name AS grp, a.id AS aid, a.status, a.score, a.max_score, a.violations,
+    // A student who joined is listed as they were then (name, ID, group). The others are the exam's list
+    // as it was when the exam ended (or now, if it hasn't), so editing a list later doesn't change it.
+    `SELECT COALESCE(a.student_name, s.name) AS name, CASE WHEN a.id IS NULL THEN s.code ELSE a.student_code END AS code,
+            COALESCE(a.group_name, s.grp) AS grp, a.id AS aid, a.status, a.score, a.max_score, a.violations,
             a.joined_at, a.submitted_at, a.submit_reason, a.extra_ms, a.q_order
-     FROM list_students s JOIN student_lists l ON l.id = s.list_id
-     LEFT JOIN attempts a ON a.list_student_id = s.id AND a.exam_id = ?
-     WHERE ${IN_EXAM_LISTS} AND (?::bigint IS NULL OR a.id = ?::bigint) ORDER BY l.name, s.list_id, s.position`
-  ).bind(id, id, onlyAttempt ?? null, onlyAttempt ?? null).all<any>();
+     FROM (${roster(e)}) s
+     LEFT JOIN attempts a ON a.list_student_id = s.sid AND a.exam_id = ?
+     WHERE (?::bigint IS NULL OR a.id = ?::bigint)
+     ORDER BY s.grp, s.list_id, s.pos`
+  ).bind(id, onlyAttempt ?? null, onlyAttempt ?? null).all<any>();
   const { results: ans } = await env.DB.prepare(
     "SELECT x.attempt_id, x.question_id, x.choice FROM answers x JOIN attempts a ON a.id = x.attempt_id WHERE a.exam_id = ?"
   ).bind(id).all<{ attempt_id: number; question_id: number; choice: number | null }>();
@@ -610,7 +625,7 @@ async function getVersion(env: Env, id: number) {
 
 async function lists(env: Env) {
   const { results } = await env.DB.prepare(
-    `SELECT l.id, l.name, l.created_at, (SELECT COUNT(*) FROM list_students s WHERE s.list_id = l.id) AS count,
+    `SELECT l.id, l.name, l.created_at, (SELECT COUNT(*) FROM list_students s WHERE s.list_id = l.id AND ${CURRENT}) AS count,
             (SELECT string_agg(e.title, ', ' ORDER BY e.id) FROM exam_lists x JOIN exams e ON e.id = x.exam_id WHERE x.list_id = l.id) AS used_by
      FROM student_lists l ORDER BY l.created_at DESC, l.id DESC`
   ).all();
@@ -651,14 +666,16 @@ async function getList(env: Env, id: number) {
   if (!l) throw new HttpError(404, "List not found");
   const { results } = await env.DB.prepare(
     `SELECT s.id, s.name, s.student_code AS code, EXISTS (SELECT 1 FROM attempts a WHERE a.list_student_id = s.id) AS sat
-     FROM list_students s WHERE s.list_id = ? ORDER BY s.position`
+     FROM list_students s WHERE s.list_id = ? AND ${CURRENT} ORDER BY s.position`
   ).bind(id).all();
   return json({ list: l, students: results });
 }
 
 /** Save an edited list: its name and students in order. Students with an id are kept (name and ID
- *  can change), those without one are added, and the list's students left out are removed, except
- *  anyone who already joined an exam (their result would be lost). */
+ *  can change), those without one are added, and the list's students left out are removed.
+ *  None of this changes an exam that already happened: a student who joined an exam keeps the name, ID
+ *  and group they had then, an ended exam keeps the copy of its students saved when it ended (roster),
+ *  and a removed student is hidden rather than deleted, so an open exam they joined still lists them. */
 async function updateList(req: Request, env: Env, id: number) {
   const b = await readJson(req);
   const l = await env.DB.prepare("SELECT id, name FROM student_lists WHERE id = ?").bind(id).first<{ id: number; name: string }>();
@@ -666,28 +683,24 @@ async function updateList(req: Request, env: Env, id: number) {
   const name = str(b.name, 200, "List name");
   const students = validateStudents(b.students);
   const ids = (b.students as any[]).map((st) => (st?.id === undefined || st?.id === null ? null : Number(st.id)));
-  const { results: current } = await env.DB.prepare(
-    `SELECT s.id, s.name, EXISTS (SELECT 1 FROM attempts a WHERE a.list_student_id = s.id) AS sat FROM list_students s WHERE s.list_id = ?`
-  ).bind(id).all<{ id: number; name: string; sat: boolean }>();
-  const known = new Map(current.map((c) => [c.id, c]));
+  const { results: current } = await env.DB.prepare(`SELECT s.id FROM list_students s WHERE s.list_id = ? AND ${CURRENT}`)
+    .bind(id).all<{ id: number }>();
+  const known = new Set(current.map((c) => c.id));
   const seen = new Set<number>();
   for (const sid of ids) {
     if (sid === null) continue;
     if (!known.has(sid) || seen.has(sid)) throw new HttpError(400, "The list changed meanwhile. Reload it and try again.");
     seen.add(sid);
   }
-  const removed = current.filter((c) => !seen.has(c.id));
-  const blocked = removed.filter((c) => c.sat);
-  if (blocked.length)
-    throw new HttpError(409, `Can't remove students who already joined an exam: ${blocked.map((c) => c.name).join(", ")}`);
+  const removed = current.filter((c) => !seen.has(c.id)).map((c) => c.id);
+  const now = Date.now();
   const rows = students.map((st, pos) => ({ id: ids[pos], name: st.name, code: st.code, pos }));
   const stmts = [
     env.DB.prepare("UPDATE student_lists SET name = ? WHERE id = ?").bind(name, id),
-    // the attempt check again, in case someone joined since the check above
     env.DB.prepare(
-      `DELETE FROM list_students s WHERE s.list_id = ? AND s.id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v)
-         AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.list_student_id = s.id)`
-    ).bind(id, JSON.stringify(removed.map((c) => c.id))),
+      `UPDATE list_students SET removed_at = ? WHERE list_id = ? AND removed_at IS NULL
+         AND id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v)`
+    ).bind(now, id, JSON.stringify(removed)),
     env.DB.prepare(
       `UPDATE list_students s SET name = x.name, student_code = x.code, position = x.pos
        FROM jsonb_to_recordset(?::jsonb) AS x(id bigint, name text, code text, pos int) WHERE s.id = x.id AND s.list_id = ?`

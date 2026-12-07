@@ -170,10 +170,10 @@ export async function sweepExam(db: Database, exam: ExamRow, now = Date.now()): 
     else stillRunning++; // time left, or still inside the grace window
   }
   if (baseRemaining(exam, now) <= -GRACE_MS && stillRunning === 0) {
-    const res = await db
-      .prepare("UPDATE exams SET state = 'ended', ended_at = ? WHERE id = ? AND state = 'running'")
-      .bind(now, exam.id)
-      .run();
+    const [res] = await db.batch([
+      db.prepare("UPDATE exams SET state = 'ended', ended_at = ? WHERE id = ? AND state = 'running'").bind(now, exam.id),
+      saveRoster(db, exam.id),
+    ]);
     if (res.meta.changes) {
       await logEvent(db, exam.id, null, "exam_ended", "info", `⏹ ${exam.title} ended (time up)`);
       return { ...exam, state: "ended", ended_at: now };
@@ -200,3 +200,36 @@ export async function examListIds(db: Database, examId: number): Promise<number[
 
 /** SQL condition: list_students alias `s` belongs to one of the exam's lists (bind the exam id). */
 export const IN_EXAM_LISTS = "s.list_id IN (SELECT list_id FROM exam_lists WHERE exam_id = ?)";
+
+/** SQL condition: list_students alias `s` is on its list now (not removed). */
+export const CURRENT = "s.removed_at IS NULL";
+
+/** An exam's students as rows (sid, name, code, grp, list_id, pos), for `FROM (${roster(e)}) s`.
+ *  An ended exam reads the copy saved when it ended (saveRoster), so editing a list afterwards doesn't
+ *  change it. Otherwise: the students now on its lists, plus anyone removed since who already joined. */
+export function roster(e: { id: number; state: string }): string {
+  const id = Number(e.id);
+  const live = `SELECT s.id AS sid, s.name, s.student_code AS code, l.name AS grp, s.list_id, s.position AS pos
+    FROM list_students s JOIN student_lists l ON l.id = s.list_id
+    WHERE s.list_id IN (SELECT list_id FROM exam_lists WHERE exam_id = ${id})
+      AND (s.removed_at IS NULL OR EXISTS (SELECT 1 FROM attempts a WHERE a.list_student_id = s.id AND a.exam_id = ${id}))`;
+  if (e.state !== "ended") return live;
+  const saved = `SELECT r.list_student_id AS sid, r.name, r.code, r.group_name AS grp, r.list_id, r.position AS pos
+    FROM exam_roster r WHERE r.exam_id = ${id}`;
+  // (an exam that ended without a saved copy falls back to the lists as they are)
+  return `${saved} UNION ALL ${live} AND NOT EXISTS (SELECT 1 FROM exam_roster WHERE exam_id = ${id})`;
+}
+
+/** Save an exam's students as they are now (see roster). Run with the statement that ends the exam;
+ *  it only writes if the exam is ended. */
+export function saveRoster(db: Database, examId: number) {
+  return db.prepare(
+    `INSERT INTO exam_roster (exam_id, list_student_id, name, code, group_name, list_id, position)
+     SELECT ?1::bigint, s.id, s.name, s.student_code, l.name, s.list_id, s.position
+     FROM list_students s JOIN student_lists l ON l.id = s.list_id
+     WHERE s.list_id IN (SELECT list_id FROM exam_lists WHERE exam_id = ?1::bigint)
+       AND (s.removed_at IS NULL OR EXISTS (SELECT 1 FROM attempts a WHERE a.list_student_id = s.id AND a.exam_id = ?1::bigint))
+       AND EXISTS (SELECT 1 FROM exams WHERE id = ?1::bigint AND state = 'ended')
+     ON CONFLICT DO NOTHING`
+  ).bind(examId);
+}

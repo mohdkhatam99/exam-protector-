@@ -968,7 +968,7 @@
   }
 
   // Edit a list: rename it, change names and IDs, add students (one by one or pasted), remove students.
-  // Students who already joined an exam can't be removed (their result would be lost).
+  // Exams that already happened keep their students as they were, so editing is always safe.
   async function editList(id) {
     let d;
     try {
@@ -979,6 +979,7 @@
     const rows = d.students.map((st) => ({ id: st.id, name: st.name, code: st.code || "", sat: st.sat }));
     const b = openDlg(`<h2>Edit student list</h2>
       <div class="field"><label for="ln">List name</label><input id="ln" value="${esc(d.list.name)}" dir="auto" maxlength="200"></div>
+      <p class="muted small">Changes apply to exams from now on. Exams that already happened keep their students, names and results as they were.</p>
       <p class="muted small" id="lcount"></p>
       <div class="table-wrap" style="max-height:42vh;overflow:auto"><table><thead><tr><th>#</th><th>Name</th><th>ID</th><th></th></tr></thead>
         <tbody id="lrows"></tbody></table></div>
@@ -994,7 +995,7 @@
         <td class="num">${i + 1}</td>
         <td><input data-i="${i}" data-k="name" value="${esc(r.name)}" dir="auto" maxlength="200" placeholder="Name"></td>
         <td><input data-i="${i}" data-k="code" value="${esc(r.code)}" dir="ltr" maxlength="64" style="max-width:140px"></td>
-        <td>${r.sat ? `<span class="muted small" title="Joined an exam, so can't be removed">joined an exam</span>` : `<button class="btn sm danger" data-rm="${i}" title="Remove">✕</button>`}</td></tr>`).join("");
+        <td><button class="btn sm danger" data-rm="${i}" title="Remove">✕</button></td></tr>`).join("");
       b.querySelector("#lcount").textContent = `${rows.length} student(s)` + (rows.length !== d.students.length || rows.some((r) => !r.id) ? " · not saved yet" : "");
       if (focusLast) $rows.querySelector(`tr:last-child input[data-k="name"]`)?.focus();
     };
@@ -1025,7 +1026,7 @@
     b.querySelector("#s").onclick = async () => {
       const students = rows.filter((r) => r.name.trim() || r.id).map((r) => ({ id: r.id, name: r.name.trim(), code: r.code.trim() }));
       const removed = d.students.length - students.filter((r) => r.id).length;
-      if (removed && !confirm(`Remove ${removed} student(s) from this list?`)) return;
+      if (removed && !confirm(`Remove ${removed} student(s) from this list? Their results in past exams stay.`)) return;
       if (await act(() => call("PUT", `/api/admin/lists/${id}`, { name: b.querySelector("#ln").value, students }), "List saved")) {
         closeDlg();
         listsView();
