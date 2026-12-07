@@ -980,9 +980,9 @@
         ${(s.group_name && !groups.includes(s.group_name) ? [s.group_name, ...groups] : groups).map((g) => `<option value="${esc(g)}" ${g === s.group_name ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>
         <p class="muted small">Only this group's students are listed. On Automatic, only the exams linked to this group are shown.</p></div>
       <div class="field"><label>Columns</label><select data-split>
-        <option value="exam" ${s.split_by !== "group" ? "selected" : ""}>One per exam</option>
-        <option value="group" ${s.split_by === "group" ? "selected" : ""}>One per exam and group</option></select>
-        <p class="muted small">“One per exam and group” gives each group linked to the exam its own column. More than 4 columns rotate.</p></div>
+        <option value="group" ${s.split_by !== "exam" ? "selected" : ""}>One per exam and group</option>
+        <option value="exam" ${s.split_by === "exam" ? "selected" : ""}>One per exam (all groups together)</option></select>
+        <p class="muted small">“One per exam and group” (the default) gives each group linked to the exam its own column, only that exam's groups. More than 4 columns rotate.</p></div>
       <div class="field"><label>Exams</label><div class="checks">${exams.map((e) => `<label><input type="checkbox" value="${e.id}" ${s.exam_ids.includes(e.id) ? "checked" : ""}><span dir="auto">${esc(e.title)}</span></label>`).join("") || `<span class="muted">No exams</span>`}</div></div>
       <div class="field" data-rot><label>Rotate every (seconds)</label><input type="number" min="5" max="600" value="${s.rotate_sec}" data-sec style="max-width:140px"></div>
       <button class="btn primary" data-save>Apply to screen</button></section>`).join("");
