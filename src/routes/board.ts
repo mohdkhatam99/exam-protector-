@@ -28,6 +28,11 @@ async function feed(env: Env, url: URL) {
 
   let ids: number[] = JSON.parse(screen.exam_ids);
   let mode: string = screen.mode;
+  const group: string | null = screen.group_name || null;
+  // With a group set, only that group's students are listed (a student's group is the list they joined from).
+  const groupSql = group
+    ? ` AND list_student_id IN (SELECT ls.id FROM list_students ls JOIN student_lists sl ON sl.id = ls.list_id WHERE sl.name = ?)`
+    : "";
   if (mode === "auto") {
     // Exams shown on the scoreboard that are in progress, plus finished ones with results that are
     // still switched on or ended in the last 12 hours (switching an exam off after it ends keeps
@@ -36,8 +41,9 @@ async function feed(env: Env, url: URL) {
       `SELECT id FROM exams e WHERE board_visible = 1 AND (
          state IN ('running','paused')
          OR ((enabled = 1 OR ended_at > ?) AND EXISTS (SELECT 1 FROM attempts a WHERE a.exam_id = e.id AND a.status = 'submitted'))
-       ) ORDER BY started_at DESC NULLS LAST, id DESC LIMIT 12`
-    ).bind(now - AUTO_KEEP_MS).all<{ id: number }>();
+       )${group ? ` AND EXISTS (SELECT 1 FROM exam_lists el JOIN student_lists sl ON sl.id = el.list_id WHERE el.exam_id = e.id AND sl.name = ?)` : ""}
+       ORDER BY started_at DESC NULLS LAST, id DESC LIMIT 12`
+    ).bind(...(group ? [now - AUTO_KEEP_MS, group] : [now - AUTO_KEEP_MS])).all<{ id: number }>();
     ids = results.map((r) => r.id);
     mode = ids.length > 4 ? "rotate" : "split";
   }
@@ -53,8 +59,8 @@ async function feed(env: Env, url: URL) {
       e = await sweepExam(env.DB, e, now);
       const { results: subs } = await env.DB.prepare(
         `SELECT id, student_name, student_code, score, max_score, submitted_at FROM attempts
-         WHERE exam_id = ? AND status = 'submitted' ORDER BY submitted_at DESC, id DESC LIMIT 1000`
-      ).bind(e.id).all<any>();
+         WHERE exam_id = ? AND status = 'submitted'${groupSql} ORDER BY submitted_at DESC, id DESC LIMIT 1000`
+      ).bind(...(group ? [e.id, group] : [e.id])).all<any>();
       // The query takes the newest 1000; the board lists them oldest first, so each new name joins at
       // the bottom and the names already on screen don't move down.
       subs.reverse();
@@ -72,7 +78,7 @@ async function feed(env: Env, url: URL) {
       });
     }
   }
-  return json({ screen: { name: screen.name, mode, auto: screen.mode === "auto", rotateSec: screen.rotate_sec }, exams, now });
+  return json({ screen: { name: screen.name, mode, group, auto: screen.mode === "auto", rotateSec: screen.rotate_sec }, exams, now });
 }
 
 export async function handleBoard(req: Request, env: Env, path: string, url: URL): Promise<Response> {

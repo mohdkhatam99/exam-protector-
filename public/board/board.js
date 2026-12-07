@@ -110,6 +110,7 @@
     paint(n, shown.map((e) => `
       <section class="col" data-exam="${e.id}">
         <div class="col-head"><h1 dir="auto">${esc(e.title)}</h1>
+          ${screen.group ? `<span class="group" dir="auto">${esc(screen.group)}</span>` : ""}
           ${screen.mode === "rotate" && exams.length > 1 ? `<span class="dots">${exams.map((_, i) => `<i class="${i === rotateIdx % exams.length ? "on" : ""}"></i>`).join("")}</span>` : ""}
           <span class="count">${e.results.length} submitted</span></div>
         ${e.results.length ? `<div class="list">${e.results.map((r) => `
