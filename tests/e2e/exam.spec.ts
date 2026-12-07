@@ -707,3 +707,86 @@ test("admin users: add, log in as them, set their password, remove; you can't re
   await p1.close();
   await ctx.close();
 });
+
+test("editing a student list doesn't change an exam that ended (rename, edit, remove, add)", async ({ browser }) => {
+  const { ctx: admin, page: ap } = await adminLogin(browser);
+  const mk = await admin.request.post("/api/admin/lists", {
+    data: { name: "Edit test", students: [{ name: "Zaid One", code: "5001" }, { name: "Zaid Two", code: "5002" }, { name: "Zaid Three", code: "5003" }] },
+  });
+  const { id: listId } = await mk.json();
+  const ex = await createExam(admin, "List edit A", { listIds: [listId] });
+  await control(admin, ex.id, "start");
+  const st = await newStudent(browser);
+  await joinAs(st, "List edit A", ex.pin, "Zaid One");
+  await startAnswering(st);
+  await answerAllCorrectAndSubmit(st);
+  await control(admin, ex.id, "end");
+  const before = (await (await admin.request.get(`/api/admin/exams/${ex.id}/results`)).json()).rows;
+  expect(before.map((r: any) => [r.name, r.group, r.status])).toEqual([
+    ["Zaid One", "Edit test", "submitted"], ["Zaid Two", "Edit test", "absent"], ["Zaid Three", "Edit test", "absent"],
+  ]);
+
+  // Edit in the UI: rename the list and a student, remove the one who sat and one who was absent,
+  // and paste a new student with an Arabic comma before the ID.
+  await ap.goto("/admin/#/lists");
+  await ap.locator("tr", { hasText: "Edit test" }).getByRole("button", { name: "Edit" }).click();
+  await ap.fill("#ln", "Edit test renamed");
+  await ap.locator('#lrows input[data-k="name"]').nth(2).fill("Zaid Three edited");
+  await ap.locator("#lrows [data-rm]").nth(1).click(); // Zaid Two
+  await ap.locator("#lrows [data-rm]").nth(0).click(); // Zaid One (sat the exam)
+  await ap.locator("details summary").click();
+  await ap.fill("#lpaste", "Zaid Four، 5004");
+  await ap.click("#lpasteadd");
+  await ap.click("#dlg #s");
+  await expect(ap.locator("tr", { hasText: "Edit test renamed" })).toBeVisible();
+  const list = await (await admin.request.get(`/api/admin/lists/${listId}`)).json();
+  expect(list.students.map((s: any) => [s.name, s.code])).toEqual([["Zaid Three edited", "5003"], ["Zaid Four", "5004"]]);
+
+  // The ended exam's results are exactly as before.
+  const after = (await (await admin.request.get(`/api/admin/exams/${ex.id}/results`)).json()).rows;
+  expect(after).toEqual(before);
+
+  // Reopened, it uses the list as it is now (the student who sat is kept).
+  await control(admin, ex.id, "reopen");
+  const reopened = (await (await admin.request.get(`/api/admin/exams/${ex.id}/results`)).json()).rows;
+  expect(reopened.map((r: any) => [r.name, r.status]).sort()).toEqual(
+    [["Zaid Four", "absent"], ["Zaid One", "submitted"], ["Zaid Three edited", "absent"]]
+  );
+  await admin.close();
+  await st.context().close();
+});
+
+test("a student removed from the list mid-exam keeps their attempt and can resume; a list can be emptied", async ({ browser }) => {
+  const { ctx: admin } = await adminLogin(browser);
+  const { id: listId } = await (await admin.request.post("/api/admin/lists", {
+    data: { name: "Remove test", students: [{ name: "Rami First", code: "6001" }, { name: "Rami Second", code: "6002" }] },
+  })).json();
+  const ex = await createExam(admin, "List edit B", { listIds: [listId] });
+  await control(admin, ex.id, "start");
+  const st = await newStudent(browser);
+  await joinAs(st, "List edit B", ex.pin, "Rami First");
+  await startAnswering(st);
+  const { students } = await (await admin.request.get(`/api/admin/lists/${listId}`)).json();
+  const rami = students.find((s: any) => s.name === "Rami First");
+
+  // Remove everyone (the list may end up empty).
+  const r = await admin.request.put(`/api/admin/lists/${listId}`, { data: { name: "Remove test", students: [] } });
+  expect(r.ok(), await r.text()).toBeTruthy();
+  expect((await (await admin.request.get(`/api/admin/lists/${listId}`)).json()).students).toEqual([]);
+
+  // The student's own device still resumes through join, and the others can no longer pick a name.
+  const again = await st.request.post("/api/student/join", { data: { examId: ex.id, pin: ex.pin, studentId: rami.id } });
+  expect(await again.json()).toMatchObject({ ok: true, resumed: true });
+  const other = await newStudent(browser);
+  const v = await other.request.post("/api/student/verify", { data: { examId: ex.id, pin: ex.pin } });
+  expect(v.status()).toBe(409); // no names left to join with
+
+  await st.reload();
+  await startAnswering(st).catch(() => {}); // the fullscreen gate may show again after a reload
+  await answerAllCorrectAndSubmit(st);
+  const mon = await (await admin.request.get(`/api/admin/exams/${ex.id}/monitor`)).json();
+  expect(mon.students.map((s: any) => [s.name, s.group, s.status])).toEqual([["Rami First", "Remove test", "submitted"]]);
+  await admin.close();
+  await st.context().close();
+  await other.context().close();
+});

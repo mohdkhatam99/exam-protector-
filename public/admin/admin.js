@@ -976,7 +976,7 @@
     } catch (e) {
       return toast(e.message);
     }
-    const rows = d.students.map((st) => ({ id: st.id, name: st.name, code: st.code || "", sat: st.sat }));
+    const rows = d.students.map((st) => ({ id: st.id, name: st.name, code: st.code || "" }));
     const b = openDlg(`<h2>Edit student list</h2>
       <div class="field"><label for="ln">List name</label><input id="ln" value="${esc(d.list.name)}" dir="auto" maxlength="200"></div>
       <p class="muted small">Changes apply to exams from now on. Exams that already happened keep their students, names and results as they were.</p>
@@ -985,7 +985,7 @@
         <tbody id="lrows"></tbody></table></div>
       <div class="row" style="margin-top:8px"><button class="btn sm" id="ladd">+ Add student</button></div>
       <details style="margin-top:8px"><summary class="small">Add several at once</summary>
-        <p class="muted small">One student per line. An ID can follow the name after a comma or a tab (e.g. pasted from Excel).</p>
+        <p class="muted small">One student per line. An ID can follow the name after a comma (, or ،) or a tab (e.g. pasted from Excel).</p>
         <textarea id="lpaste" rows="4" dir="auto" style="width:100%"></textarea>
         <button class="btn sm" id="lpasteadd" style="margin-top:6px">Add these</button></details>
       <div class="row" style="margin-top:12px"><span class="spacer"></span><button class="btn" id="c">Cancel</button><button class="btn primary" id="s">Save list</button></div>`);
@@ -1010,13 +1010,13 @@
       paint();
     });
     b.querySelector("#ladd").onclick = () => {
-      rows.push({ id: null, name: "", code: "", sat: false });
+      rows.push({ id: null, name: "", code: "" });
       paint(true);
     };
     b.querySelector("#lpasteadd").onclick = () => {
       const ta = b.querySelector("#lpaste");
-      const added = ta.value.split(/\r?\n/).map((line) => line.split(/\t|,/)).filter((p) => p[0].trim())
-        .map((p) => ({ id: null, name: p[0].trim(), code: (p[1] || "").trim(), sat: false }));
+      const added = ta.value.split(/\r?\n/).map((line) => line.split(/\t|,|،/)).filter((p) => p[0].trim())
+        .map((p) => ({ id: null, name: p[0].trim(), code: (p[1] || "").trim() }));
       rows.push(...added);
       ta.value = "";
       paint();

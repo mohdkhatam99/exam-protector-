@@ -158,15 +158,17 @@ async function join(ctx: Ctx) {
   const studentId = int(body.studentId, 1, 1e12, "studentId");
   if (exam.state === "running" && baseRemaining(exam) <= 0) throw new HttpError(409, "This exam has ended", "ended");
 
+  // This device's own attempt resumes even if the student was removed from the list since.
+  const mine = await activeAttempt(ctx);
+  if (mine && mine.exam_id === exam.id && mine.list_student_id === studentId) return reply(ctx, { ok: true, resumed: true });
+
   const student = await db
     .prepare(`SELECT s.id, s.name, s.student_code FROM list_students s WHERE s.id = ? AND ${IN_EXAM_LISTS} AND ${CURRENT}`)
     .bind(studentId, exam.id)
     .first<{ id: number; name: string; student_code: string | null }>();
   if (!student) throw new HttpError(404, "Name not found in this exam's list", "bad_name");
 
-  const mine = await activeAttempt(ctx);
   if (mine) {
-    if (mine.exam_id === exam.id && mine.list_student_id === student.id) return reply(ctx, { ok: true, resumed: true });
     throw new HttpError(409, "This device is already in another exam. Ask the proctor to reset it.", "device_busy");
   }
   // The same person can appear in two linked lists: block a second attempt by student ID.

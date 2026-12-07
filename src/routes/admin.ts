@@ -423,9 +423,9 @@ async function overview(env: Env) {
      ORDER BY l.name, a.locked DESC, a.violations DESC, a.student_name`
   ).bind(ids).all();
   // Each exam's groups with that group's own numbers, so the page can show one group's view of every exam.
-  // (each exam's students as in roster(); a student who joined counts in the group they joined from)
+  // (each exam's students and groups as in roster())
   const { results: byGroup } = swept.length ? await env.DB.prepare(
-    `SELECT s.exam_id AS "examId", COALESCE(a.group_name, s.grp) AS "group", COUNT(*) AS total, COUNT(a.id) AS joined,
+    `SELECT s.exam_id AS "examId", s.grp AS "group", COUNT(*) AS total, COUNT(a.id) AS joined,
             COUNT(a.id) FILTER (WHERE a.status = 'submitted') AS submitted,
             COUNT(a.id) FILTER (WHERE a.status = 'active' AND (a.locked = 1 OR a.violations > 0)) AS flagged,
             COUNT(a.id) FILTER (WHERE a.status = 'active') AS active
@@ -451,9 +451,10 @@ async function monitor(env: Env, id: number, url: URL) {
   const now = Date.now();
   const since = Number(url.searchParams.get("since") || 0);
   const { results: rows } = await env.DB.prepare(
-    // A student who joined is shown as they were then (name, ID, group); the others as the list is now.
+    // A student who joined is shown with the name and ID they joined with; the group is the list's
+    // (as saved when the exam ended, or as it is now), so a renamed list stays one group.
     `SELECT s.sid, COALESCE(a.student_name, s.name) AS name, CASE WHEN a.id IS NULL THEN s.code ELSE a.student_code END AS code,
-            COALESCE(a.group_name, s.grp) AS grp,
+            s.grp,
             a.id AS aid, a.status, a.locked, a.violations, a.strikes, a.extra_ms, a.score, a.max_score,
             a.last_seen, a.submitted_at, a.submit_reason,
             (SELECT COUNT(*) FROM answers x WHERE x.attempt_id = a.id AND x.choice IS NOT NULL) AS answered
@@ -546,10 +547,11 @@ async function buildResults(env: Env, e: ExamRow, onlyAttempt?: number) {
   const { results: qs } = await env.DB.prepare("SELECT id, position, text, options, correct FROM questions WHERE exam_id = ? ORDER BY position")
     .bind(id).all<any>();
   const { results: rows } = await env.DB.prepare(
-    // A student who joined is listed as they were then (name, ID, group). The others are the exam's list
-    // as it was when the exam ended (or now, if it hasn't), so editing a list later doesn't change it.
+    // A student who joined is listed with the name and ID they joined with. The students and groups are
+    // the exam's list as it was when the exam ended (or now, if it hasn't), so editing a list later
+    // doesn't change it.
     `SELECT COALESCE(a.student_name, s.name) AS name, CASE WHEN a.id IS NULL THEN s.code ELSE a.student_code END AS code,
-            COALESCE(a.group_name, s.grp) AS grp, a.id AS aid, a.status, a.score, a.max_score, a.violations,
+            s.grp, a.id AS aid, a.status, a.score, a.max_score, a.violations,
             a.joined_at, a.submitted_at, a.submit_reason, a.extra_ms, a.q_order
      FROM (${roster(e)}) s
      LEFT JOIN attempts a ON a.list_student_id = s.sid AND a.exam_id = ?
@@ -632,8 +634,8 @@ async function lists(env: Env) {
   return json({ lists: results });
 }
 
-function validateStudents(input: unknown) {
-  if (!Array.isArray(input) || !input.length) throw new HttpError(400, "The list has no students");
+function validateStudents(input: unknown, allowEmpty = false) {
+  if (!Array.isArray(input) || (!input.length && !allowEmpty)) throw new HttpError(400, "The list has no students");
   if (input.length > 2000) throw new HttpError(400, "Too many students (max 2000)");
   const seen = new Set<string>();
   return input.map((s: any, i: number) => {
@@ -665,7 +667,7 @@ async function getList(env: Env, id: number) {
   const l = await env.DB.prepare("SELECT id, name FROM student_lists WHERE id = ?").bind(id).first();
   if (!l) throw new HttpError(404, "List not found");
   const { results } = await env.DB.prepare(
-    `SELECT s.id, s.name, s.student_code AS code, EXISTS (SELECT 1 FROM attempts a WHERE a.list_student_id = s.id) AS sat
+    `SELECT s.id, s.name, s.student_code AS code
      FROM list_students s WHERE s.list_id = ? AND ${CURRENT} ORDER BY s.position`
   ).bind(id).all();
   return json({ list: l, students: results });
@@ -680,8 +682,14 @@ async function updateList(req: Request, env: Env, id: number) {
   const b = await readJson(req);
   const l = await env.DB.prepare("SELECT id, name FROM student_lists WHERE id = ?").bind(id).first<{ id: number; name: string }>();
   if (!l) throw new HttpError(404, "List not found");
+  // An exam whose time ran out is only marked ended (and its list saved) when it is next swept: sweep
+  // this list's open exams first, so one that is over keeps the list as it was before this edit.
+  const { results: open } = await env.DB.prepare(
+    "SELECT e.* FROM exams e JOIN exam_lists x ON x.exam_id = e.id WHERE x.list_id = ? AND e.state IN ('running','paused')"
+  ).bind(id).all<ExamRow>();
+  for (const e of open) await sweepExam(env.DB, e);
   const name = str(b.name, 200, "List name");
-  const students = validateStudents(b.students);
+  const students = validateStudents(b.students, true); // an edited list may end up empty
   const ids = (b.students as any[]).map((st) => (st?.id === undefined || st?.id === null ? null : Number(st.id)));
   const { results: current } = await env.DB.prepare(`SELECT s.id FROM list_students s WHERE s.list_id = ? AND ${CURRENT}`)
     .bind(id).all<{ id: number }>();

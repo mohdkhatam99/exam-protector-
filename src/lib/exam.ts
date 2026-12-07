@@ -230,6 +230,7 @@ export function saveRoster(db: Database, examId: number) {
      WHERE s.list_id IN (SELECT list_id FROM exam_lists WHERE exam_id = ?1::bigint)
        AND (s.removed_at IS NULL OR EXISTS (SELECT 1 FROM attempts a WHERE a.list_student_id = s.id AND a.exam_id = ?1::bigint))
        AND EXISTS (SELECT 1 FROM exams WHERE id = ?1::bigint AND state = 'ended')
+       AND NOT EXISTS (SELECT 1 FROM exam_roster WHERE exam_id = ?1::bigint) -- saved once, when it ends
      ON CONFLICT DO NOTHING`
   ).bind(examId);
 }
