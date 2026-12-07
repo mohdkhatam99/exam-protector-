@@ -54,6 +54,14 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 }
 /* dir="auto" keeps each name in its own direction, so a name too long for its column loses its end, not its start */
 .r .n { flex: 1; min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; text-align: right; }
+/* long names: slide to the end and back, holding at each end (see slideLong in board.js) */
+.r .n.long { text-overflow: clip; }
+.r .n.long .t { display: inline-block; animation: slide-name 4s ease-in-out infinite; }
+@keyframes slide-name {
+  0%, 30% { transform: translateX(0); }
+  50%, 80% { transform: translateX(var(--shift)); }
+  100% { transform: translateX(0); }
+}
 .r .sep { color: var(--muted); }
 .r .m { font-weight: 900; font-variant-numeric: tabular-nums; color: var(--good); direction: ltr; unicode-bidi: isolate; white-space: nowrap; }
 .r .tag {

@@ -126,7 +126,7 @@
           <span class="count">${e.results.length} submitted</span></div>
         ${e.results.length ? `<div class="list">${e.results.map((r) => `
           <div class="r ${r.at > now - FRESH_MS ? "fresh" : ""}">
-            <span class="n" dir="auto">${esc(r.name)}</span>
+            <span class="n" dir="auto"><span class="t">${esc(r.name)}</span></span>
             <span class="sep">–</span><span class="m">${r.score}/${r.max}</span>
           </div>`).join("")}</div>` : `<div class="waiting">Waiting for results…</div>`}
       </section>`).join(""));
@@ -151,6 +151,23 @@
   //     MIN_ROW_PX are cut with "…").
   // Measuring every row is fine: this runs only when the list changes or the window is resized.
   function fitRows() {
+    sizeRows();
+    slideLong();
+  }
+
+  // A name still too long for its column slides across quickly to show its end, then back to its start
+  // (an Arabic name moves left to right). board.css runs the slide; --shift is how far it moves.
+  function slideLong() {
+    for (const n of $board.querySelectorAll(".r .n")) {
+      n.classList.remove("long");
+      const over = n.scrollWidth - n.clientWidth;
+      if (over <= 1) continue;
+      n.style.setProperty("--shift", (getComputedStyle(n).direction === "rtl" ? over : -over) + "px");
+      n.classList.add("long");
+    }
+  }
+
+  function sizeRows() {
     const cols = [...$board.querySelectorAll(".col")];
     if (!cols.length) return;
     // list height = column height − header height (the header doesn't depend on --row)
