@@ -649,8 +649,61 @@ async function createList(req: Request, env: Env) {
 async function getList(env: Env, id: number) {
   const l = await env.DB.prepare("SELECT id, name FROM student_lists WHERE id = ?").bind(id).first();
   if (!l) throw new HttpError(404, "List not found");
-  const { results } = await env.DB.prepare("SELECT id, name, student_code AS code FROM list_students WHERE list_id = ? ORDER BY position").bind(id).all();
+  const { results } = await env.DB.prepare(
+    `SELECT s.id, s.name, s.student_code AS code, EXISTS (SELECT 1 FROM attempts a WHERE a.list_student_id = s.id) AS sat
+     FROM list_students s WHERE s.list_id = ? ORDER BY s.position`
+  ).bind(id).all();
   return json({ list: l, students: results });
+}
+
+/** Save an edited list: its name and students in order. Students with an id are kept (name and ID
+ *  can change), those without one are added, and the list's students left out are removed, except
+ *  anyone who already joined an exam (their result would be lost). */
+async function updateList(req: Request, env: Env, id: number) {
+  const b = await readJson(req);
+  const l = await env.DB.prepare("SELECT id, name FROM student_lists WHERE id = ?").bind(id).first<{ id: number; name: string }>();
+  if (!l) throw new HttpError(404, "List not found");
+  const name = str(b.name, 200, "List name");
+  const students = validateStudents(b.students);
+  const ids = (b.students as any[]).map((st) => (st?.id === undefined || st?.id === null ? null : Number(st.id)));
+  const { results: current } = await env.DB.prepare(
+    `SELECT s.id, s.name, EXISTS (SELECT 1 FROM attempts a WHERE a.list_student_id = s.id) AS sat FROM list_students s WHERE s.list_id = ?`
+  ).bind(id).all<{ id: number; name: string; sat: boolean }>();
+  const known = new Map(current.map((c) => [c.id, c]));
+  const seen = new Set<number>();
+  for (const sid of ids) {
+    if (sid === null) continue;
+    if (!known.has(sid) || seen.has(sid)) throw new HttpError(400, "The list changed meanwhile. Reload it and try again.");
+    seen.add(sid);
+  }
+  const removed = current.filter((c) => !seen.has(c.id));
+  const blocked = removed.filter((c) => c.sat);
+  if (blocked.length)
+    throw new HttpError(409, `Can't remove students who already joined an exam: ${blocked.map((c) => c.name).join(", ")}`);
+  const rows = students.map((st, pos) => ({ id: ids[pos], name: st.name, code: st.code, pos }));
+  const stmts = [
+    env.DB.prepare("UPDATE student_lists SET name = ? WHERE id = ?").bind(name, id),
+    // the attempt check again, in case someone joined since the check above
+    env.DB.prepare(
+      `DELETE FROM list_students s WHERE s.list_id = ? AND s.id IN (SELECT v::bigint FROM jsonb_array_elements_text(?::jsonb) AS v)
+         AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.list_student_id = s.id)`
+    ).bind(id, JSON.stringify(removed.map((c) => c.id))),
+    env.DB.prepare(
+      `UPDATE list_students s SET name = x.name, student_code = x.code, position = x.pos
+       FROM jsonb_to_recordset(?::jsonb) AS x(id bigint, name text, code text, pos int) WHERE s.id = x.id AND s.list_id = ?`
+    ).bind(JSON.stringify(rows.filter((r) => r.id !== null)), id),
+    env.DB.prepare(
+      `INSERT INTO list_students (list_id, name, student_code, position)
+       SELECT ?, x.name, x.code, x.pos FROM jsonb_to_recordset(?::jsonb) AS x(name text, code text, pos int)`
+    ).bind(id, JSON.stringify(rows.filter((r) => r.id === null))),
+  ];
+  // Screens pick a group by list name: follow a rename, unless another list still has the old name.
+  if (name !== l.name)
+    stmts.push(env.DB.prepare(
+      "UPDATE screens SET group_name = ? WHERE group_name = ? AND NOT EXISTS (SELECT 1 FROM student_lists WHERE name = ? AND id <> ?)"
+    ).bind(name, l.name, l.name, id));
+  await env.DB.batch(stmts);
+  return json({ ok: true, count: students.length, added: rows.filter((r) => r.id === null).length, removed: removed.length });
 }
 
 async function deleteList(env: Env, id: number) {
@@ -839,6 +892,7 @@ export async function handleAdmin(req: Request, env: Env, path: string, url: URL
     if (seg.length === 1 && m === "GET") return lists(env);
     if (seg.length === 1 && m === "POST") return createList(req, env);
     if (Number.isInteger(id) && m === "GET") return getList(env, id);
+    if (Number.isInteger(id) && m === "PUT") return updateList(req, env, id);
     if (Number.isInteger(id) && m === "DELETE") return deleteList(env, id);
   }
   if (seg[0] === "screens") {
