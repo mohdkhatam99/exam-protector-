@@ -126,7 +126,7 @@
           <span class="count">${e.results.length} submitted</span></div>
         ${e.results.length ? `<div class="list">${e.results.map((r) => `
           <div class="r ${r.at > now - FRESH_MS ? "fresh" : ""}">
-            <span class="n" dir="auto"><bdi>${esc(r.name)}</bdi></span>
+            <span class="n" dir="auto">${esc(r.name)}</span>
             <span class="sep">–</span><span class="m">${r.score}/${r.max}</span>
           </div>`).join("")}</div>` : `<div class="waiting">Waiting for results…</div>`}
       </section>`).join(""));
