@@ -840,6 +840,48 @@
       `_saved_${new Date(v.createdAt).toISOString().slice(0, 16).replace(/[:T]/g, "-")}`);
   }
 
+  // A student's answers against the key. answers[i] is the letter chosen for bank question i,
+  // "" = given but not answered, "-" = not in this student's set.
+  function answerCheck(d, r) {
+    const wrong = [], blank = [], right = [];
+    d.questions.forEach((q, i) => {
+      const a = r.answers[i];
+      if (a === "-" || a === undefined) return;
+      (a === "" ? blank : a === q.correct ? right : wrong).push({ q, a });
+    });
+    return { wrong, blank, right };
+  }
+
+  // One student's answers, for a student who asks about their mark: wrong and unanswered questions
+  // with their answer and the correct one (or every question they were given).
+  function showAnswers(d, r) {
+    const { wrong, blank, right } = answerCheck(d, r);
+    const opt = (q, letter) => {
+      const t = q.options?.["ABCDEF".indexOf(letter)];
+      return `<b dir="ltr">${esc(letter)}</b>${t !== undefined ? ` <span dir="auto">${esc(t)}</span>` : ""}`;
+    };
+    const item = ({ q, a }) => `<div class="ans ${a === "" ? "blank" : a === q.correct ? "right" : "wrong"}">
+        <div class="ans-q"><span class="muted small">Q${q.n}</span> <span dir="auto">${esc(q.text)}</span></div>
+        <div class="ans-a">${a === "" ? `<span class="badge">Not answered</span>` : `<span class="ans-mine">${a === q.correct ? "✓" : "✗"} Student: ${opt(q, a)}</span>`}
+          ${a === q.correct ? "" : `<span class="ans-key">✓ Correct: ${opt(q, q.correct)}</span>`}</div></div>`;
+    const all = [...wrong, ...blank, ...right].sort((x, y) => x.q.n - y.q.n);
+    const misses = [...wrong, ...blank].sort((x, y) => x.q.n - y.q.n);
+    const b = openDlg(`<h2 dir="auto" style="margin-bottom:4px">${esc(r.name)}</h2>
+      <p class="muted small" style="margin-top:0">${r.score !== null ? `Score ${r.score}/${r.maxScore} · ` : ""}${right.length} right · ${wrong.length} wrong · ${blank.length} not answered
+        · question numbers are the exam's own order (each student saw them shuffled)</p>
+      <label class="switch small"><input type="checkbox" id="ans-all"> Show all questions</label>
+      <div id="ans-list" class="ans-list"></div>
+      <div class="row" style="margin-top:12px"><span class="spacer"></span><button class="btn" id="dlg-close">Close</button></div>`);
+    const list = b.querySelector("#ans-list");
+    const paint = () => {
+      const items = b.querySelector("#ans-all").checked ? all : misses;
+      list.innerHTML = items.length ? items.map(item).join("") : `<div class="empty">No wrong or unanswered questions.</div>`;
+    };
+    b.querySelector("#ans-all").onchange = paint;
+    b.querySelector("#dlg-close").onclick = closeDlg;
+    paint();
+  }
+
   // Results table with Excel / CSV download; used for live results and for saved copies.
   function renderResults(d, back, heading, badge, notePrefix = "", fileSuffix = "") {
     const e = d.exam;
@@ -850,14 +892,18 @@
         <span class="spacer"></span><button class="btn" id="xlsx">⬇ Excel</button><button class="btn" id="csv">⬇ CSV</button></div>
       <p class="muted">${notePrefix}${done.length} submitted of ${d.rows.length} students · average ${(avg * 100).toFixed(1)}%</p>
       <div class="table-wrap"><table>
-        <thead><tr><th>#</th><th>Name</th><th>Student ID</th><th>Group</th><th>Status</th><th>Score</th><th>%</th><th>Warnings</th><th>Submitted</th><th>How</th></tr></thead>
+        <thead><tr><th>#</th><th>Name</th><th>Student ID</th><th>Group</th><th>Status</th><th>Score</th><th>%</th><th>Wrong</th><th></th><th>Warnings</th><th>Submitted</th><th>How</th></tr></thead>
         <tbody>${d.rows.map((r, i) => `<tr>
           <td class="num">${i + 1}</td><td dir="auto"><b>${esc(r.name)}</b></td><td dir="ltr">${esc(r.code || "")}</td><td class="small" dir="auto">${esc(r.group)}</td>
           <td>${r.status === "submitted" ? `<span class="badge ok">submitted</span>` : r.status === "absent" ? `<span class="badge">absent</span>` : `<span class="badge primary">in progress</span>`}</td>
           <td class="num">${r.score !== null ? `${r.score}/${r.maxScore}` : ""}</td>
           <td class="num">${r.score !== null ? ((r.score / (r.maxScore || 1)) * 100).toFixed(0) + "%" : ""}</td>
+          <td class="num">${r.status === "absent" ? "" : answerCheck(d, r).wrong.length}</td>
+          <td>${r.status === "absent" ? "" : `<button class="btn sm" data-ans="${i}">Answers</button>`}</td>
           <td class="num">${r.violations || ""}</td><td class="small">${fmtDate(r.submittedAt)}</td>
           <td class="small">${{ student: "by student", time: "time up", exam_ended: "exam ended" }[r.submitReason] || ""}</td></tr>`).join("")}</tbody></table></div>`;
+
+    $view.querySelectorAll("[data-ans]").forEach((b) => (b.onclick = () => showAnswers(d, d.rows[Number(b.dataset.ans)])));
 
     const sheet = () => {
       const header = ["Name", "Student ID", "Group", "Status", "Score", "Max", "Percent", "Warnings", "Extra min", "Joined", "Submitted", "Submitted how", ...d.questions.map((q) => `Q${q.n}`)];
@@ -945,10 +991,10 @@
   // ---------- scoreboard screens ----------
   async function screens() {
     $view.innerHTML = `<div class="page-head"><h1>Scoreboard</h1><span class="spacer"></span><a class="btn" href="/board" target="_blank" rel="noopener">Open /board ↗</a></div>
-      <p class="muted">Open <b>/board</b> on each monitor and give it a name (e.g. “Screen A”). It then appears here, and changes reach the screen within a few seconds. A new screen starts on <b>Automatic</b>: it shows every exam with “Show” ticked below that is in progress, or has finished with results (until it is switched off and 12 hours have passed).</p>
+      <p class="muted">Open <b>/board</b> on each monitor and give it a name (e.g. “Screen A”). It then appears here, and changes reach the screen within a few seconds. A new screen starts on <b>Automatic</b>: it shows every exam with “Show” ticked below that is in progress. When none is in progress, it shows finished exams with results that are still switched on. Otherwise it waits.</p>
       <div class="grid2"><div class="stack" id="scr"><div class="empty">Loading…</div></div>
         <section class="card"><h2>Exams on the scoreboard</h2><p class="muted small">Show/hide switch and name style per exam.</p><div id="ex"></div></section></div>`;
-    const [{ screens }, { exams }] = await Promise.all([call("GET", "/api/admin/screens"), call("GET", "/api/admin/exams")]);
+    const [{ screens, groups }, { exams }] = await Promise.all([call("GET", "/api/admin/screens"), call("GET", "/api/admin/exams")]);
 
     document.getElementById("ex").innerHTML = exams.length ? exams.map((e) => `<div style="padding:10px 0;border-bottom:1px solid var(--border)">
       <div class="row"><b dir="auto">${esc(e.title)}</b><span class="spacer"></span><label class="switch"><input type="checkbox" data-bv="${e.id}" ${e.boardVisible ? "checked" : ""}> Show</label></div>
@@ -975,6 +1021,14 @@
         <option value="single" ${s.mode === "single" ? "selected" : ""}>One exam, full screen</option>
         <option value="split" ${s.mode === "split" ? "selected" : ""}>Split – 2 to 4 exams side by side</option>
         <option value="rotate" ${s.mode === "rotate" ? "selected" : ""}>Rotate between exams</option></select></div>
+      <div class="field"><label>Group</label><select data-group dir="auto">
+        <option value="">All groups</option>
+        ${(s.group_name && !groups.includes(s.group_name) ? [s.group_name, ...groups] : groups).map((g) => `<option value="${esc(g)}" ${g === s.group_name ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>
+        <p class="muted small">Only this group's students are listed. On Automatic, only the exams linked to this group are shown.</p></div>
+      <div class="field"><label>Columns</label><select data-split>
+        <option value="group" ${s.split_by !== "exam" ? "selected" : ""}>One per exam and group</option>
+        <option value="exam" ${s.split_by === "exam" ? "selected" : ""}>One per exam (all groups together)</option></select>
+        <p class="muted small">“One per exam and group” (the default) gives each group linked to the exam its own column, only that exam's groups. More than 4 columns rotate.</p></div>
       <div class="field"><label>Exams</label><div class="checks">${exams.map((e) => `<label><input type="checkbox" value="${e.id}" ${s.exam_ids.includes(e.id) ? "checked" : ""}><span dir="auto">${esc(e.title)}</span></label>`).join("") || `<span class="muted">No exams</span>`}</div></div>
       <div class="field" data-rot><label>Rotate every (seconds)</label><input type="number" min="5" max="600" value="${s.rotate_sec}" data-sec style="max-width:140px"></div>
       <button class="btn primary" data-save>Apply to screen</button></section>`).join("");
@@ -989,7 +1043,7 @@
       syncRot();
       card.querySelector("[data-save]").onclick = () => {
         const examIds = [...card.querySelectorAll(".checks input:checked")].map((c) => Number(c.value));
-        act(() => call("PUT", `/api/admin/screens/${sid}`, { mode: modeSel.value, examIds, rotateSec: Number(card.querySelector("[data-sec]").value) }), "Screen updated");
+        act(() => call("PUT", `/api/admin/screens/${sid}`, { mode: modeSel.value, examIds, rotateSec: Number(card.querySelector("[data-sec]").value), group: card.querySelector("[data-group]").value, splitBy: card.querySelector("[data-split]").value }), "Screen updated");
       };
       card.querySelector("[data-rm]").onclick = async () => {
         if (confirm("Remove this screen? The monitor will ask for a name again.") && (await act(() => call("DELETE", `/api/admin/screens/${sid}`), "Removed"))) screens();

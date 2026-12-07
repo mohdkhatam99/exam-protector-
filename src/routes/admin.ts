@@ -552,7 +552,7 @@ async function buildResults(env: Env, e: ExamRow, onlyAttempt?: number) {
   const letters = "ABCDEF";
   return {
     exam: examSummary(e),
-    questions: qs.map((q) => ({ n: q.position + 1, text: q.text, correct: letters[q.correct] })),
+    questions: qs.map((q) => ({ n: q.position + 1, text: q.text, correct: letters[q.correct], options: JSON.parse(q.options) as string[] })),
     rows: rows.map((r) => ({
       name: r.name, code: r.code, group: r.grp,
       status: !r.aid ? "absent" : r.status === "submitted" ? "submitted" : "in progress",
@@ -666,7 +666,9 @@ async function deleteList(env: Env, id: number) {
 
 async function screens(env: Env) {
   const { results } = await env.DB.prepare("SELECT * FROM screens ORDER BY name").all<any>();
+  const { results: groups } = await env.DB.prepare("SELECT DISTINCT name FROM student_lists ORDER BY name").all<{ name: string }>();
   return json({
+    groups: groups.map((g) => g.name),
     screens: results.map((s) => ({ ...s, exam_ids: JSON.parse(s.exam_ids), online: s.last_seen && Date.now() - s.last_seen < 20_000 })),
   });
 }
@@ -681,8 +683,10 @@ async function updateScreen(req: Request, env: Env, id: number) {
   if (mode === "single" && ids.length > 1) throw new HttpError(400, "Full-screen layout shows one exam. Use split or rotate for several.");
   if (mode === "split" && ids.length > 4) throw new HttpError(400, "Split layout shows up to 4 exams");
   const rotate = int(b.rotateSec ?? 15, 5, 600, "Rotate seconds");
-  const res = await env.DB.prepare("UPDATE screens SET mode = ?, exam_ids = ?, rotate_sec = ? WHERE id = ?")
-    .bind(mode, JSON.stringify(ids), rotate, id).run();
+  const group = b.group ? str(b.group, 200, "Group") : null;
+  const splitBy = b.splitBy === "exam" ? "exam" : "group";
+  const res = await env.DB.prepare("UPDATE screens SET mode = ?, exam_ids = ?, rotate_sec = ?, group_name = ?, split_by = ? WHERE id = ?")
+    .bind(mode, JSON.stringify(ids), rotate, group, splitBy, id).run();
   if (!res.meta.changes) throw new HttpError(404, "Screen not found");
   return json({ ok: true });
 }
