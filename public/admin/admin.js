@@ -840,6 +840,48 @@
       `_saved_${new Date(v.createdAt).toISOString().slice(0, 16).replace(/[:T]/g, "-")}`);
   }
 
+  // A student's answers against the key. answers[i] is the letter chosen for bank question i,
+  // "" = given but not answered, "-" = not in this student's set.
+  function answerCheck(d, r) {
+    const wrong = [], blank = [], right = [];
+    d.questions.forEach((q, i) => {
+      const a = r.answers[i];
+      if (a === "-" || a === undefined) return;
+      (a === "" ? blank : a === q.correct ? right : wrong).push({ q, a });
+    });
+    return { wrong, blank, right };
+  }
+
+  // One student's answers, for a student who asks about their mark: wrong and unanswered questions
+  // with their answer and the correct one (or every question they were given).
+  function showAnswers(d, r) {
+    const { wrong, blank, right } = answerCheck(d, r);
+    const opt = (q, letter) => {
+      const t = q.options?.["ABCDEF".indexOf(letter)];
+      return `<b dir="ltr">${esc(letter)}</b>${t !== undefined ? ` <span dir="auto">${esc(t)}</span>` : ""}`;
+    };
+    const item = ({ q, a }) => `<div class="ans ${a === "" ? "blank" : a === q.correct ? "right" : "wrong"}">
+        <div class="ans-q"><span class="muted small">Q${q.n}</span> <span dir="auto">${esc(q.text)}</span></div>
+        <div class="ans-a">${a === "" ? `<span class="badge">Not answered</span>` : `<span class="ans-mine">${a === q.correct ? "✓" : "✗"} Student: ${opt(q, a)}</span>`}
+          ${a === q.correct ? "" : `<span class="ans-key">✓ Correct: ${opt(q, q.correct)}</span>`}</div></div>`;
+    const all = [...wrong, ...blank, ...right].sort((x, y) => x.q.n - y.q.n);
+    const misses = [...wrong, ...blank].sort((x, y) => x.q.n - y.q.n);
+    const b = openDlg(`<h2 dir="auto" style="margin-bottom:4px">${esc(r.name)}</h2>
+      <p class="muted small" style="margin-top:0">${r.score !== null ? `Score ${r.score}/${r.maxScore} · ` : ""}${right.length} right · ${wrong.length} wrong · ${blank.length} not answered
+        · question numbers are the exam's own order (each student saw them shuffled)</p>
+      <label class="switch small"><input type="checkbox" id="ans-all"> Show all questions</label>
+      <div id="ans-list" class="ans-list"></div>
+      <div class="row" style="margin-top:12px"><span class="spacer"></span><button class="btn" id="dlg-close">Close</button></div>`);
+    const list = b.querySelector("#ans-list");
+    const paint = () => {
+      const items = b.querySelector("#ans-all").checked ? all : misses;
+      list.innerHTML = items.length ? items.map(item).join("") : `<div class="empty">No wrong or unanswered questions.</div>`;
+    };
+    b.querySelector("#ans-all").onchange = paint;
+    b.querySelector("#dlg-close").onclick = closeDlg;
+    paint();
+  }
+
   // Results table with Excel / CSV download; used for live results and for saved copies.
   function renderResults(d, back, heading, badge, notePrefix = "", fileSuffix = "") {
     const e = d.exam;
@@ -850,14 +892,18 @@
         <span class="spacer"></span><button class="btn" id="xlsx">⬇ Excel</button><button class="btn" id="csv">⬇ CSV</button></div>
       <p class="muted">${notePrefix}${done.length} submitted of ${d.rows.length} students · average ${(avg * 100).toFixed(1)}%</p>
       <div class="table-wrap"><table>
-        <thead><tr><th>#</th><th>Name</th><th>Student ID</th><th>Group</th><th>Status</th><th>Score</th><th>%</th><th>Warnings</th><th>Submitted</th><th>How</th></tr></thead>
+        <thead><tr><th>#</th><th>Name</th><th>Student ID</th><th>Group</th><th>Status</th><th>Score</th><th>%</th><th>Wrong</th><th></th><th>Warnings</th><th>Submitted</th><th>How</th></tr></thead>
         <tbody>${d.rows.map((r, i) => `<tr>
           <td class="num">${i + 1}</td><td dir="auto"><b>${esc(r.name)}</b></td><td dir="ltr">${esc(r.code || "")}</td><td class="small" dir="auto">${esc(r.group)}</td>
           <td>${r.status === "submitted" ? `<span class="badge ok">submitted</span>` : r.status === "absent" ? `<span class="badge">absent</span>` : `<span class="badge primary">in progress</span>`}</td>
           <td class="num">${r.score !== null ? `${r.score}/${r.maxScore}` : ""}</td>
           <td class="num">${r.score !== null ? ((r.score / (r.maxScore || 1)) * 100).toFixed(0) + "%" : ""}</td>
+          <td class="num">${r.status === "absent" ? "" : answerCheck(d, r).wrong.length}</td>
+          <td>${r.status === "absent" ? "" : `<button class="btn sm" data-ans="${i}">Answers</button>`}</td>
           <td class="num">${r.violations || ""}</td><td class="small">${fmtDate(r.submittedAt)}</td>
           <td class="small">${{ student: "by student", time: "time up", exam_ended: "exam ended" }[r.submitReason] || ""}</td></tr>`).join("")}</tbody></table></div>`;
+
+    $view.querySelectorAll("[data-ans]").forEach((b) => (b.onclick = () => showAnswers(d, d.rows[Number(b.dataset.ans)])));
 
     const sheet = () => {
       const header = ["Name", "Student ID", "Group", "Status", "Score", "Max", "Percent", "Warnings", "Extra min", "Joined", "Submitted", "Submitted how", ...d.questions.map((q) => `Q${q.n}`)];

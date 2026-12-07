@@ -552,7 +552,7 @@ async function buildResults(env: Env, e: ExamRow, onlyAttempt?: number) {
   const letters = "ABCDEF";
   return {
     exam: examSummary(e),
-    questions: qs.map((q) => ({ n: q.position + 1, text: q.text, correct: letters[q.correct] })),
+    questions: qs.map((q) => ({ n: q.position + 1, text: q.text, correct: letters[q.correct], options: JSON.parse(q.options) as string[] })),
     rows: rows.map((r) => ({
       name: r.name, code: r.code, group: r.grp,
       status: !r.aid ? "absent" : r.status === "submitted" ? "submitted" : "in progress",
