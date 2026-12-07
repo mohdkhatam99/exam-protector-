@@ -958,18 +958,81 @@
     }
     el.innerHTML = `<div class="table-wrap"><table><thead><tr><th>List</th><th>Students</th><th>Used by</th><th></th></tr></thead><tbody>
       ${lists.map((l) => `<tr><td dir="auto"><b>${esc(l.name)}</b></td><td class="num">${l.count}</td><td dir="auto" class="small">${esc(l.used_by || "–")}</td>
-        <td><div class="row"><button class="btn sm" data-view="${l.id}">View</button><button class="btn sm danger" data-del="${l.id}">Delete</button></div></td></tr>`).join("")}
+        <td><div class="row"><button class="btn sm" data-view="${l.id}">Edit</button><button class="btn sm danger" data-del="${l.id}">Delete</button></div></td></tr>`).join("")}
       </tbody></table></div>`;
-    el.querySelectorAll("[data-view]").forEach((b) => (b.onclick = async () => {
-      const d = await call("GET", `/api/admin/lists/${b.dataset.view}`);
-      openDlg(`<h2 dir="auto">${esc(d.list.name)}</h2><div class="table-wrap"><table><thead><tr><th>#</th><th>Name</th><th>ID</th></tr></thead><tbody>
-        ${d.students.map((s, i) => `<tr><td>${i + 1}</td><td dir="auto">${esc(s.name)}</td><td dir="ltr">${esc(s.code || "")}</td></tr>`).join("")}</tbody></table></div>
-        <div class="row" style="margin-top:12px"><span class="spacer"></span><button class="btn" id="dlg-close">Close</button></div>`).querySelector("#dlg-close").onclick = closeDlg;
-    }));
+    el.querySelectorAll("[data-view]").forEach((b) => (b.onclick = () => editList(Number(b.dataset.view))));
     el.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
       if (!confirm("Delete this list?")) return;
       if (await act(() => call("DELETE", `/api/admin/lists/${b.dataset.del}`), "List deleted")) listsView();
     }));
+  }
+
+  // Edit a list: rename it, change names and IDs, add students (one by one or pasted), remove students.
+  // Exams that already happened keep their students as they were, so editing is always safe.
+  async function editList(id) {
+    let d;
+    try {
+      d = await call("GET", `/api/admin/lists/${id}`);
+    } catch (e) {
+      return toast(e.message);
+    }
+    const rows = d.students.map((st) => ({ id: st.id, name: st.name, code: st.code || "" }));
+    const b = openDlg(`<h2>Edit student list</h2>
+      <div class="field"><label for="ln">List name</label><input id="ln" value="${esc(d.list.name)}" dir="auto" maxlength="200"></div>
+      <p class="muted small">Changes apply to exams from now on. Exams that already happened keep their students, names and results as they were.</p>
+      <p class="muted small" id="lcount"></p>
+      <div class="table-wrap" style="max-height:42vh;overflow:auto"><table><thead><tr><th>#</th><th>Name</th><th>ID</th><th></th></tr></thead>
+        <tbody id="lrows"></tbody></table></div>
+      <div class="row" style="margin-top:8px"><button class="btn sm" id="ladd">+ Add student</button></div>
+      <details style="margin-top:8px"><summary class="small">Add several at once</summary>
+        <p class="muted small">One student per line. An ID can follow the name after a comma (, or ،) or a tab (e.g. pasted from Excel).</p>
+        <textarea id="lpaste" rows="4" dir="auto" style="width:100%"></textarea>
+        <button class="btn sm" id="lpasteadd" style="margin-top:6px">Add these</button></details>
+      <div class="row" style="margin-top:12px"><span class="spacer"></span><button class="btn" id="c">Cancel</button><button class="btn primary" id="s">Save list</button></div>`);
+    const $rows = b.querySelector("#lrows");
+    const paint = (focusLast) => {
+      $rows.innerHTML = rows.map((r, i) => `<tr>
+        <td class="num">${i + 1}</td>
+        <td><input data-i="${i}" data-k="name" value="${esc(r.name)}" dir="auto" maxlength="200" placeholder="Name"></td>
+        <td><input data-i="${i}" data-k="code" value="${esc(r.code)}" dir="ltr" maxlength="64" style="max-width:140px"></td>
+        <td><button class="btn sm danger" data-rm="${i}" title="Remove">✕</button></td></tr>`).join("");
+      b.querySelector("#lcount").textContent = `${rows.length} student(s)` + (rows.length !== d.students.length || rows.some((r) => !r.id) ? " · not saved yet" : "");
+      if (focusLast) $rows.querySelector(`tr:last-child input[data-k="name"]`)?.focus();
+    };
+    $rows.addEventListener("input", (e) => {
+      const t = e.target;
+      if (t.dataset.i !== undefined) rows[Number(t.dataset.i)][t.dataset.k] = t.value;
+    });
+    $rows.addEventListener("click", (e) => {
+      const t = e.target.closest("[data-rm]");
+      if (!t) return;
+      rows.splice(Number(t.dataset.rm), 1);
+      paint();
+    });
+    b.querySelector("#ladd").onclick = () => {
+      rows.push({ id: null, name: "", code: "" });
+      paint(true);
+    };
+    b.querySelector("#lpasteadd").onclick = () => {
+      const ta = b.querySelector("#lpaste");
+      const added = ta.value.split(/\r?\n/).map((line) => line.split(/\t|,|،/)).filter((p) => p[0].trim())
+        .map((p) => ({ id: null, name: p[0].trim(), code: (p[1] || "").trim() }));
+      rows.push(...added);
+      ta.value = "";
+      paint();
+      toast(`${added.length} added. Save the list to keep them.`);
+    };
+    b.querySelector("#c").onclick = closeDlg;
+    b.querySelector("#s").onclick = async () => {
+      const students = rows.filter((r) => r.name.trim() || r.id).map((r) => ({ id: r.id, name: r.name.trim(), code: r.code.trim() }));
+      const removed = d.students.length - students.filter((r) => r.id).length;
+      if (removed && !confirm(`Remove ${removed} student(s) from this list? Their results in past exams stay.`)) return;
+      if (await act(() => call("PUT", `/api/admin/lists/${id}`, { name: b.querySelector("#ln").value, students }), "List saved")) {
+        closeDlg();
+        listsView();
+      }
+    };
+    paint();
   }
 
   function previewList(name, students) {
