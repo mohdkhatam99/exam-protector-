@@ -84,7 +84,7 @@
     const { screen, exams } = feed;
     const now = serverNow();
     // Re-render only when something visible changes (keeps auto-scroll smooth).
-    const sig = JSON.stringify([screen, exams.map((e) => [e.id, e.title, e.results.map((r) => [r.key, r.name, r.score, r.at > now - FRESH_MS])]), rotateIdx]);
+    const sig = JSON.stringify([screen, exams.map((e) => [e.id, e.title, e.group, e.results.map((r) => [r.key, r.name, r.score, r.at > now - FRESH_MS])]), rotateIdx]);
     if (sig === lastSig) return;
     lastSig = sig;
 
@@ -108,9 +108,9 @@
     $board.style.setProperty("--title", titleSize);
 
     paint(n, shown.map((e) => `
-      <section class="col" data-exam="${e.id}">
+      <section class="col" data-exam="${esc(e.id)}">
         <div class="col-head"><h1 dir="auto">${esc(e.title)}</h1>
-          ${screen.group ? `<span class="group" dir="auto">${esc(screen.group)}</span>` : ""}
+          ${e.group ? `<span class="group" dir="auto">${esc(e.group)}</span>` : ""}
           ${screen.mode === "rotate" && exams.length > 1 ? `<span class="dots">${exams.map((_, i) => `<i class="${i === rotateIdx % exams.length ? "on" : ""}"></i>`).join("")}</span>` : ""}
           <span class="count">${e.results.length} submitted</span></div>
         ${e.results.length ? `<div class="list">${e.results.map((r) => `

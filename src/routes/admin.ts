@@ -684,8 +684,9 @@ async function updateScreen(req: Request, env: Env, id: number) {
   if (mode === "split" && ids.length > 4) throw new HttpError(400, "Split layout shows up to 4 exams");
   const rotate = int(b.rotateSec ?? 15, 5, 600, "Rotate seconds");
   const group = b.group ? str(b.group, 200, "Group") : null;
-  const res = await env.DB.prepare("UPDATE screens SET mode = ?, exam_ids = ?, rotate_sec = ?, group_name = ? WHERE id = ?")
-    .bind(mode, JSON.stringify(ids), rotate, group, id).run();
+  const splitBy = b.splitBy === "group" ? "group" : "exam";
+  const res = await env.DB.prepare("UPDATE screens SET mode = ?, exam_ids = ?, rotate_sec = ?, group_name = ?, split_by = ? WHERE id = ?")
+    .bind(mode, JSON.stringify(ids), rotate, group, splitBy, id).run();
   if (!res.meta.changes) throw new HttpError(404, "Screen not found");
   return json({ ok: true });
 }
