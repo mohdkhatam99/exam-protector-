@@ -945,7 +945,7 @@
   // ---------- scoreboard screens ----------
   async function screens() {
     $view.innerHTML = `<div class="page-head"><h1>Scoreboard</h1><span class="spacer"></span><a class="btn" href="/board" target="_blank" rel="noopener">Open /board ↗</a></div>
-      <p class="muted">Open <b>/board</b> on each monitor and give it a name (e.g. “Screen A”). It then appears here, and changes reach the screen within a few seconds. A new screen starts on <b>Automatic</b>: it shows every exam with “Show” ticked below that is in progress. When none is in progress, it shows finished exams with results that are still switched on; when none is switched on, those that ended in the last 12 hours.</p>
+      <p class="muted">Open <b>/board</b> on each monitor and give it a name (e.g. “Screen A”). It then appears here, and changes reach the screen within a few seconds. A new screen starts on <b>Automatic</b>: it shows every exam with “Show” ticked below that is in progress. When none is in progress, it shows finished exams with results that are still switched on. Otherwise it waits.</p>
       <div class="grid2"><div class="stack" id="scr"><div class="empty">Loading…</div></div>
         <section class="card"><h2>Exams on the scoreboard</h2><p class="muted small">Show/hide switch and name style per exam.</p><div id="ex"></div></section></div>`;
     const [{ screens, groups }, { exams }] = await Promise.all([call("GET", "/api/admin/screens"), call("GET", "/api/admin/exams")]);
