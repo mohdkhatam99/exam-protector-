@@ -37,13 +37,15 @@ async function feed(env: Env, url: URL) {
     // its results on screen for the day; a reopened exam keeps showing its marks).
     // With a group set, only exams linked to that group.
     const { results } = await env.DB.prepare(
-      `SELECT id FROM exams e WHERE board_visible = 1 AND (
+      `SELECT id, state FROM exams e WHERE board_visible = 1 AND (
          state IN ('running','paused')
          OR ((enabled = 1 OR ended_at > ?) AND EXISTS (SELECT 1 FROM attempts a WHERE a.exam_id = e.id AND a.status = 'submitted'))
        )${group ? ` AND EXISTS (SELECT 1 FROM exam_lists el JOIN student_lists sl ON sl.id = el.list_id WHERE el.exam_id = e.id AND sl.name = ?)` : ""}
        ORDER BY started_at DESC NULLS LAST, id DESC LIMIT 12`
-    ).bind(...(group ? [now - AUTO_KEEP_MS, group] : [now - AUTO_KEEP_MS])).all<{ id: number }>();
-    ids = results.map((r) => r.id);
+    ).bind(...(group ? [now - AUTO_KEEP_MS, group] : [now - AUTO_KEEP_MS])).all<{ id: number; state: string }>();
+    // An exam in progress takes the screen: while any is running or paused, finished ones are left off.
+    const live = results.filter((r) => r.state === "running" || r.state === "paused");
+    ids = (live.length ? live : results).map((r) => r.id);
   }
   const exams = []; // one entry per column
   if (mode !== "blank" && ids.length) {
